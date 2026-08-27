@@ -1,0 +1,607 @@
+<?php
+
+namespace PDEV\ImageOptimizer\Rest;
+
+use PDEV\ImageOptimizer\Cloudflare\CloudflareConfig;
+use PDEV\ImageOptimizer\Cloudflare\CloudflareIntegration;
+use PDEV\ImageOptimizer\Conversion\Converter;
+use PDEV\ImageOptimizer\Conversion\AttachmentFiles;
+use PDEV\ImageOptimizer\Conversion\ThemeImages;
+use PDEV\ImageOptimizer\Failures\FailureStore;
+use PDEV\ImageOptimizer\Optimization\OptimizationJob;
+use PDEV\ImageOptimizer\Settings;
+use PDEV\ImageOptimizer\Storage\StorageStats;
+use WP_Error;
+use WP_Query;
+use WP_REST_Request;
+use WP_REST_Response;
+
+final class BulkRoute {
+	private const TARGET_BATCH_SECONDS = 7.0;
+	private const SLOW_BATCH_SECONDS   = 8.0;
+	private const HIGH_MEMORY_BYTES    = 201326592; // 192 MB.
+	private const SCAN_SIZE            = 50;
+
+	private Converter $converter;
+	private ThemeImages $theme_images;
+	private FailureStore $failures;
+	private StorageStats $storage;
+	private OptimizationJob $job;
+
+	public function __construct( Converter $converter ) {
+		$this->converter    = $converter;
+		$this->theme_images = new ThemeImages( $converter );
+		$this->failures     = new FailureStore();
+		$this->storage      = new StorageStats();
+		$this->job          = new OptimizationJob();
+	}
+
+	public function register(): void {
+		register_rest_route(
+			'pdev-image-optimizer/v1',
+			'/library',
+			array(
+				array(
+					'methods'             => 'GET',
+					'callback'            => array( $this, 'libraryStatus' ),
+					'permission_callback' => array( $this, 'canManage' ),
+				),
+				array(
+					'methods'             => 'POST',
+					'callback'            => array( $this, 'convertBatch' ),
+					'permission_callback' => array( $this, 'canManage' ),
+					'args'                => array(
+						'new_run' => array(
+							'type'              => 'boolean',
+							'default'           => false,
+							'sanitize_callback' => 'rest_sanitize_boolean',
+						),
+					),
+				),
+			)
+		);
+
+		register_rest_route(
+			'pdev-image-optimizer/v1',
+			'/retry',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'retryBatch' ),
+				'permission_callback' => array( $this, 'canManage' ),
+				'args'                => array(
+					'items' => array(
+						'type'     => 'array',
+						'required' => true,
+					),
+				),
+			)
+		);
+	}
+
+	public function canManage(): bool {
+		return current_user_can( 'manage_options' );
+	}
+
+	public function libraryStatus(): WP_REST_Response {
+		return new WP_REST_Response( $this->statusData() );
+	}
+
+	public function convertBatch( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+		$lock = $this->job->acquireLock();
+		if ( false === $lock ) {
+			return new WP_Error(
+				'pdev_image_optimizer_job_busy',
+				__( 'Another optimization request is already running. PDEV will retry automatically.', 'pdev-image-optimizer' ),
+				array( 'status' => 409 )
+			);
+		}
+
+		try {
+			return $this->runConversionBatch( $request );
+		} finally {
+			$this->job->releaseLock( $lock );
+		}
+	}
+
+	private function runConversionBatch( WP_REST_Request $request ): WP_REST_Response {
+		$new_run = rest_sanitize_boolean( $request->get_param( 'new_run' ) );
+		$state   = $this->job->current();
+
+		if ( $new_run || null === $state ) {
+			$snapshot = $this->librarySnapshot();
+			$this->failures->reset();
+			$this->theme_images->startJob();
+			$this->storage->startRun();
+			$state = $this->job->start( $snapshot['total'], $snapshot['max_id'] );
+		}
+
+		$batch_started = microtime( true );
+		$base_scanned  = (int) $state['scanned'];
+		$batch         = $this->pendingBatch(
+			(int) $state['cursor_id'],
+			(int) $state['max_attachment_id'],
+			(int) $state['batch_limit']
+		);
+		$result        = array(
+			'attachments'           => 0,
+			'optimized_attachments' => 0,
+			'failed_attachments'    => 0,
+			'converted'             => 0,
+			'skipped'               => 0,
+			'already_optimized'     => 0,
+			'items'                 => array(),
+			'errors'                => array(),
+			'storage'               => StorageStats::emptyMeasurement(),
+		);
+		$processed_ids = array();
+
+		foreach ( $batch['ids'] as $attachment_id ) {
+			if (
+				array() !== $processed_ids
+				&& microtime( true ) - $batch_started >= self::TARGET_BATCH_SECONDS
+			) {
+				break;
+			}
+
+			$conversion = $this->converter->convertAttachment( (int) $attachment_id, true );
+			++$result['attachments'];
+			$result['converted'] += $conversion['converted'];
+			$result['skipped']   += $conversion['skipped'];
+			$result['errors']     = array_merge( $result['errors'], $conversion['errors'] );
+			$result['storage']    = StorageStats::combine( $result['storage'], $conversion['storage'] );
+
+			$optimized = $conversion['files'] > 0 && array() === $conversion['errors'];
+			++$result[ $optimized ? 'optimized_attachments' : 'failed_attachments' ];
+
+			$file              = get_attached_file( (int) $attachment_id );
+			$result['items'][] = array(
+				'type'      => 'attachment',
+				'id'        => (int) $attachment_id,
+				'name'      => $file ? wp_basename( $file ) : get_the_title( (int) $attachment_id ),
+				'optimized' => $optimized,
+				'converted' => $conversion['converted'],
+				'skipped'   => $conversion['skipped'],
+				'errors'    => $conversion['errors'],
+			);
+
+			$processed_ids[]    = (int) $attachment_id;
+			$checkpoint         = $batch['checkpoints'][ $attachment_id ];
+			$state['cursor_id'] = $checkpoint['cursor_id'];
+			$state['scanned']   = $base_scanned + $checkpoint['scanned'];
+			$this->job->save( $state );
+		}
+
+		$all_selected_processed = count( $processed_ids ) === count( $batch['ids'] );
+		if ( $all_selected_processed ) {
+			$state['cursor_id'] = $batch['cursor_id'];
+			$state['scanned']   = $base_scanned + $batch['scanned'];
+			$this->job->save( $state );
+		}
+
+		$effective_cursor            = (int) $state['cursor_id'];
+		$already_ids                 = array_values(
+			array_filter(
+				$batch['already_ids'],
+				static fn( int $attachment_id ): bool => $attachment_id <= $effective_cursor
+			)
+		);
+		$result['already_optimized'] = count( $already_ids );
+
+		$already_paths    = array();
+		$attachment_files = new AttachmentFiles();
+		foreach ( $already_ids as $attachment_id ) {
+			$already_paths = array_merge( $already_paths, $attachment_files->get( $attachment_id ) );
+		}
+		$result['storage'] = StorageStats::combine( $result['storage'], StorageStats::measurePaths( $already_paths ) );
+
+		$attachments_done = $all_selected_processed && $batch['done'];
+		$theme            = $this->themeIdleBatch( (int) $state['theme_offset'] );
+		if ( $attachments_done && 0 === $result['attachments'] && ! $theme['done'] ) {
+			$theme                 = $this->theme_images->convertBatch( (int) $state['theme_offset'], (int) $state['batch_limit'] );
+			$state['theme_offset'] = $theme['offset'];
+			$this->job->save( $state );
+		}
+
+		$result['converted'] += $theme['converted'];
+		$result['skipped']   += $theme['skipped'];
+		$result['errors']     = array_merge( $result['errors'], $theme['errors'] );
+		$result['theme']      = $theme;
+		$result['storage']    = StorageStats::combine( $result['storage'], $theme['storage'] );
+		$result['offset']     = (int) $state['scanned'];
+		$result['total']      = (int) $state['total'];
+
+		$this->failures->update( array_merge( $result['items'], $theme['items'] ) );
+		$result['done']     = $attachments_done && $theme['done'];
+		$result['failures'] = $this->failures->summary();
+		$this->storage->addBatch( $result['storage'] );
+
+		$duration_ms           = max( 1, (int) round( ( microtime( true ) - $batch_started ) * 1000 ) );
+		$state                 = $this->adjustLoad( $state, $duration_ms, memory_get_peak_usage( true ) );
+		$result['performance'] = array(
+			'duration_ms'       => $duration_ms,
+			'peak_memory_bytes' => (int) $state['last_peak_memory'],
+			'batch_limit'       => (int) $state['batch_limit'],
+			'cooldown_ms'       => (int) $state['cooldown_ms'],
+			'scanned'           => (int) $state['scanned'],
+			'driver'            => $this->converter->activeDriverName( Settings::get()['output_format'] ),
+		);
+
+		if ( $result['done'] ) {
+			$current_snapshot = $this->librarySnapshot();
+			$library_changed  = $current_snapshot['total'] !== (int) $state['total']
+				|| $current_snapshot['max_id'] !== (int) $state['max_attachment_id'];
+			if ( $library_changed ) {
+				update_option( Settings::REOPTIMIZE_OPTION, true, false );
+			} else {
+				delete_option( Settings::REOPTIMIZE_OPTION );
+			}
+			$this->storage->finishRun();
+			$final_status = $this->completedStatus( $state, $theme, $result['failures'], $library_changed );
+			$this->theme_images->finishJob();
+			$this->job->finish();
+			$result['status'] = $final_status;
+
+			$cloudflare = new CloudflareConfig();
+			if ( $cloudflare->hasCredentials() ) {
+				( new CloudflareIntegration( $cloudflare ) )->purgeAll();
+			}
+		} else {
+			$this->job->save( $state );
+			$result['status'] = null;
+		}
+
+		$result['job'] = $this->publicJobState( $result['done'] ? null : $state );
+
+		return new WP_REST_Response( $result );
+	}
+
+	public function retryBatch( WP_REST_Request $request ): WP_REST_Response {
+		$requested   = $request->get_param( 'items' );
+		$items       = $this->failures->allowed( is_array( $requested ) ? $requested : array() );
+		$items       = array_slice( $items, 0, 2 );
+		$result      = array(
+			'optimized' => 0,
+			'failed'    => 0,
+			'converted' => 0,
+			'skipped'   => 0,
+			'items'     => array(),
+			'errors'    => array(),
+		);
+		$theme_paths = array();
+
+		foreach ( $items as $item ) {
+			if ( 'theme' === ( $item['type'] ?? '' ) ) {
+				$theme_paths[] = (string) ( $item['name'] ?? '' );
+				continue;
+			}
+
+			$attachment_id = absint( $item['id'] ?? 0 );
+			$attachment    = get_post( $attachment_id );
+			if ( ! $attachment || 'attachment' !== $attachment->post_type ) {
+				$result['items'][] = array(
+					'type'      => 'attachment',
+					'id'        => $attachment_id,
+					'name'      => (string) ( $item['name'] ?? '' ),
+					'optimized' => true,
+					'converted' => 0,
+					'skipped'   => 0,
+					'errors'    => array(),
+				);
+				++$result['optimized'];
+				continue;
+			}
+
+			$conversion = $this->converter->convertAttachment( $attachment_id, true );
+			$optimized  = $conversion['files'] > 0 && array() === $conversion['errors'];
+			$file       = get_attached_file( $attachment_id );
+
+			$result['converted'] += $conversion['converted'];
+			$result['skipped']   += $conversion['skipped'];
+			$result['errors']     = array_merge( $result['errors'], $conversion['errors'] );
+			++$result[ $optimized ? 'optimized' : 'failed' ];
+			$result['items'][] = array(
+				'type'      => 'attachment',
+				'id'        => $attachment_id,
+				'name'      => $file ? wp_basename( $file ) : (string) ( $item['name'] ?? '' ),
+				'optimized' => $optimized,
+				'converted' => $conversion['converted'],
+				'skipped'   => $conversion['skipped'],
+				'errors'    => $conversion['errors'],
+			);
+		}
+
+		if ( array() !== $theme_paths ) {
+			$theme                = $this->theme_images->convertSelected( $theme_paths );
+			$result['optimized'] += $theme['optimized'];
+			$result['failed']    += $theme['failed'];
+			$result['converted'] += $theme['converted'];
+			$result['skipped']   += $theme['skipped'];
+			$result['items']      = array_merge( $result['items'], $theme['items'] );
+			$result['errors']     = array_merge( $result['errors'], $theme['errors'] );
+		}
+
+		$this->failures->update( $result['items'] );
+		$result['failures'] = $this->failures->summary();
+
+		return new WP_REST_Response( $result );
+	}
+
+	/** @return array<string,mixed> */
+	private function statusData( bool $use_theme_snapshot = false ): array {
+		$snapshot  = $this->librarySnapshot();
+		$total     = $snapshot['total'];
+		$optimized = $this->countOptimized( $snapshot['max_id'] );
+		$pending   = max( 0, $total - $optimized );
+		$theme     = $this->theme_images->status( $use_theme_snapshot );
+
+		if ( 0 === $total && 0 === $theme['total'] ) {
+			delete_option( Settings::REOPTIMIZE_OPTION );
+		}
+
+		return array(
+			'total'                   => $total,
+			'optimized'               => $optimized,
+			'pending'                 => $pending,
+			'reoptimization_required' => (bool) get_option( Settings::REOPTIMIZE_OPTION, false ),
+			'theme'                   => $theme,
+			'failures'                => $this->failures->summary(),
+			'storage'                 => $this->storage->current(),
+			'job'                     => $this->publicJobState( $this->job->current() ),
+		);
+	}
+
+	/** @return array{total:int,max_id:int} */
+	private function librarySnapshot(): array {
+		$query = new WP_Query(
+			array_merge(
+				$this->queryArgs(),
+				array(
+					'posts_per_page' => 1,
+					'orderby'        => 'ID',
+					'order'          => 'DESC',
+					'no_found_rows'  => false,
+				)
+			)
+		);
+
+		return array(
+			'total'  => (int) $query->found_posts,
+			'max_id' => empty( $query->posts ) ? 0 : (int) $query->posts[0],
+		);
+	}
+
+	private function countOptimized( int $max_attachment_id ): int {
+		$optimized  = 0;
+		$signature  = Settings::signature();
+		$batch_size = 1000;
+		$cursor     = 0;
+
+		while ( $cursor < $max_attachment_id ) {
+			$query = $this->queryAfterId( $cursor, $max_attachment_id, $batch_size );
+			if ( empty( $query->posts ) ) {
+				break;
+			}
+
+			update_meta_cache( 'post', $query->posts );
+			foreach ( $query->posts as $attachment_id ) {
+				$cursor           = (int) $attachment_id;
+				$stored_signature = (string) get_post_meta( (int) $attachment_id, Settings::ATTACHMENT_SIGNATURE_META, true );
+				if ( '' !== $stored_signature && hash_equals( $signature, $stored_signature ) ) {
+					++$optimized;
+				}
+			}
+
+			if ( count( $query->posts ) < $batch_size ) {
+				break;
+			}
+		}
+
+		return $optimized;
+	}
+
+	/**
+	 * @return array{ids:int[],already_ids:int[],checkpoints:array<int,array{cursor_id:int,scanned:int}>,cursor_id:int,scanned:int,done:bool}
+	 */
+	private function pendingBatch( int $cursor_id, int $max_attachment_id, int $limit ): array {
+		$query       = $this->queryAfterId( $cursor_id, $max_attachment_id, self::SCAN_SIZE );
+		$ids         = array();
+		$already_ids = array();
+		$checkpoints = array();
+		$cursor      = $cursor_id;
+		$scanned     = 0;
+		$signature   = Settings::signature();
+		$limit_hit   = false;
+
+		if ( ! empty( $query->posts ) ) {
+			update_meta_cache( 'post', $query->posts );
+		}
+
+		foreach ( $query->posts as $attachment_id ) {
+			$attachment_id = (int) $attachment_id;
+			$cursor        = $attachment_id;
+			++$scanned;
+			$stored_signature = (string) get_post_meta( $attachment_id, Settings::ATTACHMENT_SIGNATURE_META, true );
+
+			if ( '' !== $stored_signature && hash_equals( $signature, $stored_signature ) ) {
+				$already_ids[] = $attachment_id;
+				continue;
+			}
+
+			$ids[]                         = $attachment_id;
+			$checkpoints[ $attachment_id ] = array(
+				'cursor_id' => $cursor,
+				'scanned'   => $scanned,
+			);
+
+			if ( count( $ids ) >= $limit ) {
+				$limit_hit = true;
+				break;
+			}
+		}
+
+		return array(
+			'ids'         => $ids,
+			'already_ids' => $already_ids,
+			'checkpoints' => $checkpoints,
+			'cursor_id'   => $cursor,
+			'scanned'     => $scanned,
+			'done'        => 0 === $max_attachment_id
+				|| $cursor >= $max_attachment_id
+				|| ( ! $limit_hit && count( $query->posts ) < self::SCAN_SIZE ),
+		);
+	}
+
+	private function queryAfterId( int $cursor_id, int $max_attachment_id, int $limit ): WP_Query {
+		global $wpdb;
+
+		$where_filter = static function ( string $where ) use ( $wpdb, $cursor_id, $max_attachment_id ): string {
+			return $where . $wpdb->prepare(
+				" AND {$wpdb->posts}.ID > %d AND {$wpdb->posts}.ID <= %d",
+				$cursor_id,
+				$max_attachment_id
+			);
+		};
+
+		add_filter( 'posts_where', $where_filter );
+		try {
+			return new WP_Query(
+				array_merge(
+					$this->queryArgs(),
+					array(
+						'posts_per_page' => max( 1, $limit ),
+						'orderby'        => 'ID',
+						'order'          => 'ASC',
+						'no_found_rows'  => true,
+					)
+				)
+			);
+		} finally {
+			remove_filter( 'posts_where', $where_filter );
+		}
+	}
+
+	/** @return array<string,mixed> */
+	private function queryArgs(): array {
+		$mime_types = Settings::sourceMimeTypes();
+
+		if ( array() === $mime_types ) {
+			$mime_types = array( 'application/x-pdev-no-image-selected' );
+		}
+
+		return array(
+			'post_type'              => 'attachment',
+			'post_status'            => 'inherit',
+			'post_mime_type'         => $mime_types,
+			'fields'                 => 'ids',
+			'update_post_meta_cache' => false,
+			'update_post_term_cache' => false,
+		);
+	}
+
+	/** @return array<string,mixed> */
+	private function themeIdleBatch( int $offset ): array {
+		$status = $this->theme_images->status( true );
+
+		return array(
+			'total'     => (int) $status['total'],
+			'offset'    => min( $offset, (int) $status['total'] ),
+			'done'      => $offset >= (int) $status['total'],
+			'optimized' => 0,
+			'failed'    => 0,
+			'converted' => 0,
+			'skipped'   => 0,
+			'items'     => array(),
+			'errors'    => array(),
+			'storage'   => StorageStats::emptyMeasurement(),
+		);
+	}
+
+	/** @param array<string,mixed> $state
+	 *  @return array<string,mixed>
+	 */
+	private function adjustLoad( array $state, int $duration_ms, int $peak_memory ): array {
+		$slow = $duration_ms >= (int) ( self::SLOW_BATCH_SECONDS * 1000 )
+			|| $peak_memory >= self::HIGH_MEMORY_BYTES;
+
+		if ( $slow ) {
+			$state['batch_limit']  = 1;
+			$state['cooldown_ms']  = 2000;
+			$state['fast_batches'] = 0;
+		} elseif ( $duration_ms <= 2500 ) {
+			$state['fast_batches'] = min( 3, (int) $state['fast_batches'] + 1 );
+			if ( 3 <= $state['fast_batches'] ) {
+				$state['batch_limit'] = 2;
+			}
+			$state['cooldown_ms'] = 2 === (int) $state['batch_limit'] ? 750 : 1000;
+		} elseif ( $duration_ms > 6000 ) {
+			$state['batch_limit']  = 1;
+			$state['cooldown_ms']  = 1500;
+			$state['fast_batches'] = 0;
+		} else {
+			$state['cooldown_ms']  = 1000;
+			$state['fast_batches'] = 0;
+		}
+
+		$state['last_batch_ms']    = $duration_ms;
+		$state['last_peak_memory'] = max( 0, $peak_memory );
+
+		return $state;
+	}
+
+	/** @param array<string,mixed> $state
+	 *  @param array<string,mixed> $theme
+	 *  @param array<string,mixed> $failures
+	 *  @return array<string,mixed>
+	 */
+	private function completedStatus( array $state, array $theme, array $failures, bool $library_changed ): array {
+		$attachment_failures = 0;
+		$theme_failures      = 0;
+		foreach ( $failures['items'] ?? array() as $item ) {
+			if ( 'theme' === ( $item['type'] ?? '' ) ) {
+				++$theme_failures;
+			} else {
+				++$attachment_failures;
+			}
+		}
+
+		$theme_status              = $this->theme_images->status( true );
+		$theme_status['optimized'] = max( 0, (int) $theme['total'] - $theme_failures );
+		$theme_status['pending']   = $theme_failures;
+
+		return array(
+			'total'                   => (int) $state['total'],
+			'optimized'               => max( 0, (int) $state['total'] - $attachment_failures ),
+			'pending'                 => $attachment_failures,
+			'reoptimization_required' => $library_changed,
+			'theme'                   => $theme_status,
+			'failures'                => $failures,
+			'storage'                 => $this->storage->current(),
+			'job'                     => $this->publicJobState( null ),
+		);
+	}
+
+	/** @param array<string,mixed>|null $state
+	 *  @return array<string,mixed>
+	 */
+	private function publicJobState( ?array $state ): array {
+		if ( null === $state ) {
+			return array(
+				'active'      => false,
+				'batch_limit' => 1,
+				'cooldown_ms' => 1000,
+			);
+		}
+
+		return array(
+			'active'           => true,
+			'scanned'          => (int) $state['scanned'],
+			'total'            => (int) $state['total'],
+			'batch_limit'      => (int) $state['batch_limit'],
+			'cooldown_ms'      => (int) $state['cooldown_ms'],
+			'last_batch_ms'    => (int) $state['last_batch_ms'],
+			'last_peak_memory' => (int) $state['last_peak_memory'],
+			'started_at_utc'   => (string) $state['started_at_utc'],
+			'updated_at_utc'   => (string) $state['updated_at_utc'],
+		);
+	}
+}
