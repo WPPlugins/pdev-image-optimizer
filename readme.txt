@@ -5,7 +5,7 @@ Tags: webp, avif, images, optimization, thumbnails
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.3.0
+Stable tag: 1.3.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -252,6 +252,10 @@ Before opening a topic, check **Tools > Image Optimizer > System status**, then 
 
 == Changelog ==
 
+= 1.3.1 =
+
+* [Fixed] The 1.3.0 release package was incomplete: several class files were missing, which caused a fatal error (`Class "PDEV\ImageOptimizer\Rest\CleanupRoute" not found`) on sites that installed or updated to 1.3.0. This release ships the complete plugin. No functional changes since 1.3.0.
+
 = 1.3.0 =
 
 * [Feature] Added registry-backed, preview-first cleanup for obsolete PDEV-generated WebP and AVIF files, with an optional "all generated files" mode that also clears the optimization state so images are regenerated.
@@ -263,3 +267,8 @@ Before opening a topic, check **Tools > Image Optimizer > System status**, then 
 = 1.2.1 =
 
 * [Release] First public build.
+
+== Upgrade Notice ==
+
+= 1.3.1 =
+Fixes a fatal error in 1.3.0 that was caused by missing files in the release package. Update as soon as possible if you installed or updated to 1.3.0.
