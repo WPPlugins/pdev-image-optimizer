@@ -5,6 +5,7 @@ namespace PDEV\ImageOptimizer\Conversion;
 use PDEV\ImageOptimizer\Filesystem;
 use PDEV\ImageOptimizer\Diagnostics\ErrorLog;
 use PDEV\ImageOptimizer\Settings;
+use PDEV\ImageOptimizer\Storage\SidecarRegistry;
 use PDEV\ImageOptimizer\Storage\StorageStats;
 use RuntimeException;
 use Throwable;
@@ -56,6 +57,9 @@ final class Converter {
 			++$result['files'];
 			try {
 				$converted = $this->convertFile( $path, $force );
+				if ( $converted ) {
+					$this->recordConvertedOutput( $path, 'attachment', $attachment_id );
+				}
 				++$result[ $converted ? 'converted' : 'skipped' ];
 				$measured_paths[] = $path;
 				if ( $converted ) {
@@ -93,7 +97,12 @@ final class Converter {
 			return false;
 		}
 
-		$output = $source . '.' . $settings['output_format'];
+		$output   = ( new SidecarPath() )->for( $source, $settings['output_format'] );
+		$registry = new SidecarRegistry();
+		if ( $filesystem->is_file( $output ) && ! $registry->isOwnedOutput( $source, $output, $settings['output_format'] ) ) {
+			throw new RuntimeException( esc_html__( 'A file with PDEV’s reserved optimized-image name already exists and was not created by PDEV. It was not replaced.', 'pdev-image-optimizer' ) );
+		}
+
 		if ( ! $force && $filesystem->is_file( $output ) && $filesystem->mtime( $output ) >= $filesystem->mtime( $source ) ) {
 			return false;
 		}
@@ -166,14 +175,39 @@ final class Converter {
 	}
 
 	public function deleteSidecars( string $path ): string {
-		foreach ( array( 'webp', 'avif' ) as $format ) {
-			$sidecar = $path . '.' . $format;
-			if ( is_file( $sidecar ) ) {
-				wp_delete_file( $sidecar );
+		$filesystem = Filesystem::instance();
+		$registry   = new SidecarRegistry();
+		$paths      = new SidecarPath();
+
+		foreach ( $registry->recordsForSource( $path ) as $record ) {
+			$output = (string) ( $record['output_path'] ?? '' );
+			$parsed = $paths->parse( $output );
+			if ( null === $parsed || wp_normalize_path( $path ) !== $parsed['source'] ) {
+				continue;
+			}
+
+			if ( $filesystem->is_file( $output ) ) {
+				wp_delete_file( $output );
+			}
+			if ( ! $filesystem->is_file( $output ) ) {
+				$registry->forgetOutput( $output );
 			}
 		}
 
 		return $path;
+	}
+
+	private function recordConvertedOutput( string $source, string $scope, ?int $attachment_id ): void {
+		$output = ( new SidecarPath() )->for( $source, Settings::get()['output_format'] );
+		try {
+			( new SidecarRegistry() )->record( $source, $output, $scope, $attachment_id );
+		} catch ( Throwable $exception ) {
+			$filesystem = Filesystem::instance();
+			if ( $filesystem->is_file( $output ) ) {
+				$filesystem->delete( $output );
+			}
+			throw $exception;
+		}
 	}
 
 	public function activeDriverName( string $format ): string {

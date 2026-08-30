@@ -124,6 +124,10 @@ final class ApacheRules {
 		return str_contains( $software, 'nginx' );
 	}
 
+	public function rules(): string {
+		return implode( PHP_EOL, $this->lines() );
+	}
+
 	/** @return string[] */
 	private function lines(): array {
 		$settings   = Settings::get();
@@ -139,8 +143,8 @@ final class ApacheRules {
 			'<IfModule mod_rewrite.c>',
 			'  RewriteEngine On',
 			"  RewriteCond %{HTTP_ACCEPT} {$mime}",
-			"  RewriteCond %{REQUEST_FILENAME}.{$format} -f",
-			"  RewriteRule ^(.+\\.({$extensions}))$ $1.{$format} [NC,T={$mime},L]",
+			"  RewriteCond %{REQUEST_FILENAME}.pio.{$format} -f",
+			"  RewriteRule ^(.+\\.({$extensions}))$ $1.pio.{$format} [NC,T={$mime},L]",
 			'</IfModule>',
 			'<IfModule mod_mime.c>',
 			"  AddType {$mime} .{$format}",
@@ -178,7 +182,7 @@ final class ApacheRules {
 			require_once ABSPATH . 'wp-admin/includes/misc.php';
 		}
 
-		return insert_with_markers( trailingslashit( $directory ) . '.htaccess', self::MARKER, $this->lines() );
+		return insert_with_markers( trailingslashit( $directory ) . '.htaccess', self::MARKER, explode( PHP_EOL, $this->rules() ) );
 	}
 
 	/** @param string[] $sources */

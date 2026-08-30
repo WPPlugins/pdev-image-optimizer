@@ -17,6 +17,7 @@ use PDEV\ImageOptimizer\Settings;
 final class Page {
 
 
+
 	public const  SLUG                        = 'pdev-image-optimizer';
 	private const PARENT_SLUG                 = 'tools.php';
 	private const AUTO_START_TRANSIENT_PREFIX = 'pdev_image_optimizer_auto_start_';
@@ -56,16 +57,22 @@ final class Page {
 				'endpoint'          => esc_url_raw( rest_url( 'pdev-image-optimizer/v1/library' ) ),
 				'retryEndpoint'     => esc_url_raw( rest_url( 'pdev-image-optimizer/v1/retry' ) ),
 				'thumbnailEndpoint' => esc_url_raw( rest_url( 'pdev-image-optimizer/v1/thumbnails' ) ),
+				'cleanupEndpoint'   => esc_url_raw( rest_url( 'pdev-image-optimizer/v1/cleanup' ) ),
 				'nonce'             => wp_create_nonce( 'wp_rest' ),
 				'i18n'              => array(
-					'working'       => __( 'Optimizing…', 'pdev-image-optimizer' ),
-					'scanning'      => __( 'Checking which images still need optimization…', 'pdev-image-optimizer' ),
-					'complete'      => __( 'Optimization complete.', 'pdev-image-optimizer' ),
-					'failed'        => __( 'The request failed. You can safely try again.', 'pdev-image-optimizer' ),
-					'retrying'      => __( 'Retrying failed images…', 'pdev-image-optimizer' ),
-					'retryComplete' => __( 'Retry complete.', 'pdev-image-optimizer' ),
-					'thumbnailScan' => __( 'Scanning thumbnail sizes…', 'pdev-image-optimizer' ),
-					'thumbnailDone' => __( 'Thumbnail operation complete.', 'pdev-image-optimizer' ),
+					'working'           => __( 'Optimizing…', 'pdev-image-optimizer' ),
+					'scanning'          => __( 'Checking which images still need optimization…', 'pdev-image-optimizer' ),
+					'complete'          => __( 'Optimization complete.', 'pdev-image-optimizer' ),
+					'failed'            => __( 'The request failed. You can safely try again.', 'pdev-image-optimizer' ),
+					'retrying'          => __( 'Retrying failed images…', 'pdev-image-optimizer' ),
+					'retryComplete'     => __( 'Retry complete.', 'pdev-image-optimizer' ),
+					'thumbnailScan'     => __( 'Scanning thumbnail sizes…', 'pdev-image-optimizer' ),
+					'thumbnailDone'     => __( 'Thumbnail operation complete.', 'pdev-image-optimizer' ),
+					/* translators: 1: number of files, 2: total file size. */
+					'cleanupConfirm'    => __( 'Delete the %1$d previewed optimized files and free %2$s? Original images will not be deleted.', 'pdev-image-optimizer' ),
+					/* translators: 1: number of files, 2: total file size. */
+					'cleanupConfirmAll' => __( 'Delete all %1$d generated optimized files (%2$s)? Original images are kept and will be re-optimized on the next Media Library run.', 'pdev-image-optimizer' ),
+					'cleanupFailed'     => __( 'Cleanup request failed. No source images were deleted.', 'pdev-image-optimizer' ),
 				),
 			)
 		);
@@ -226,7 +233,7 @@ final class Page {
 
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only tab routing.
 		$tab = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : 'settings';
-		$tab = in_array( $tab, array( 'settings', 'library', 'thumbnails', 'cloudflare', 'status' ), true ) ? $tab : 'settings';
+		$tab = in_array( $tab, array( 'settings', 'library', 'thumbnails', 'cleanup', 'cloudflare', 'status' ), true ) ? $tab : 'settings';
 
 		echo '<div class="wrap pdev-image-optimizer-screen-title"><h1 class="screen-reader-text">' . esc_html__( 'Image Optimizer', 'pdev-image-optimizer' ) . '</h1><hr class="wp-header-end"></div>';
 
@@ -250,6 +257,8 @@ final class Page {
 			$this->renderLibrary();
 		} elseif ( 'thumbnails' === $tab ) {
 			$this->renderThumbnails();
+		} elseif ( 'cleanup' === $tab ) {
+			$this->renderCleanup();
 		} elseif ( 'cloudflare' === $tab ) {
 			$this->renderCloudflare();
 		} elseif ( 'status' === $tab ) {
@@ -291,6 +300,7 @@ final class Page {
 			'settings'   => array( __( 'Settings', 'pdev-image-optimizer' ), 'dashicons-admin-generic' ),
 			'library'    => array( __( 'Media library', 'pdev-image-optimizer' ), 'dashicons-images-alt2' ),
 			'thumbnails' => array( __( 'Thumbnail tools', 'pdev-image-optimizer' ), 'dashicons-format-gallery' ),
+			'cleanup'    => array( __( 'Optimized file cleanup', 'pdev-image-optimizer' ), 'dashicons-trash' ),
 			'cloudflare' => array( __( 'Cloudflare', 'pdev-image-optimizer' ), 'dashicons-cloud' ),
 			'status'     => array( __( 'System status', 'pdev-image-optimizer' ), 'dashicons-info-outline' ),
 		);
@@ -369,6 +379,10 @@ final class Page {
 		$this->sourcesField( $settings );
 		$this->qualityField( $settings );
 		echo '</section>';
+		echo '<section class="pdev-image-optimizer-page-heading"><div><h2>' . esc_html__( 'Uninstall', 'pdev-image-optimizer' ) . '</h2><p>' . esc_html__( 'Decide what happens to the generated files when the plugin is removed.', 'pdev-image-optimizer' ) . '</p></div></section>';
+		echo '<section class="pdev-image-optimizer-card">';
+		$this->uninstallField( $settings );
+		echo '</section>';
 		echo '<div class="pdev-image-optimizer-alert is-warning pdev-image-optimizer-settings-reoptimization" data-pdev-image-optimizer-settings-reoptimization' . ( $reoptimization_required ? ' data-pdev-image-optimizer-reoptimization-required' : ' hidden' ) . '><span class="dashicons dashicons-update"></span><div class="pdev-image-optimizer-settings-reoptimization-copy"><strong>' . esc_html__(
 			'These changes require optimization',
 			'pdev-image-optimizer'
@@ -381,7 +395,7 @@ final class Page {
 	}
 
 	/** @param array<string,mixed> $settings
-	 *  @param array<string,mixed> $conflicts
+	 * @param array<string,mixed> $conflicts
 	 */
 	private function renderSettingsOverview( array $settings, array $conflicts ): void {
 		$capabilities     = $this->converter->capabilities();
@@ -486,13 +500,13 @@ final class Page {
 			$delivery_type    = $delivery_test['success'] ? 'ready' : 'error';
 			$delivery_text    = $delivery_test['success']
 				? sprintf(
-					/* translators: 1: delivery test result, 2: local test date and time. */
+				/* translators: 1: delivery test result, 2: local test date and time. */
 					__( '%1$s Last tested: %2$s.', 'pdev-image-optimizer' ),
 					$delivery_test['message'],
 					$tested_label
 				)
 				: sprintf(
-					/* translators: 1: delivery test error message, 2: local test date and time. */
+				/* translators: 1: delivery test error message, 2: local test date and time. */
 					__( 'The last live delivery test failed: %1$s Last tested: %2$s. Review the server configuration, then run the test again.', 'pdev-image-optimizer' ),
 					$delivery_test['message'],
 					$tested_label
@@ -510,7 +524,7 @@ final class Page {
 			$summary_type  = 'warning';
 			$summary_title = __( 'Images can be converted, but delivery needs configuration', 'pdev-image-optimizer' );
 			$summary_text  = sprintf(
-				/* translators: 1: selected image format, 2: image processing driver names. */
+			/* translators: 1: selected image format, 2: image processing driver names. */
 				__( 'PDEV Image Optimizer can create %1$s images with %2$s, but they may not be served to visitors yet. Follow the Image delivery or Conflicts instructions below.', 'pdev-image-optimizer' ),
 				$selected_label,
 				implode( ' / ', $selected_drivers )
@@ -519,7 +533,7 @@ final class Page {
 			$summary_type  = 'ready';
 			$summary_title = __( 'Ready to optimize images', 'pdev-image-optimizer' );
 			$summary_text  = sprintf(
-				/* translators: 1: selected image format, 2: image processing driver names. */
+			/* translators: 1: selected image format, 2: image processing driver names. */
 				__( 'This installation can create and automatically serve %1$s images using %2$s.', 'pdev-image-optimizer' ),
 				$selected_label,
 				implode( ' / ', $selected_drivers )
@@ -527,7 +541,12 @@ final class Page {
 		}
 
 		echo '<section class="pdev-image-optimizer-overview is-' . esc_attr( $summary_type ) . '" aria-labelledby="pdev-image-optimizer-overview-title">';
-		echo '<div class="pdev-image-optimizer-overview-summary"><span class="pdev-image-optimizer-overview-summary-icon dashicons ' . esc_attr( 'ready' === $summary_type ? 'dashicons-yes-alt' : ( 'warning' === $summary_type ? 'dashicons-warning' : 'dashicons-dismiss' ) ) . '" aria-hidden="true"></span><div><h3 id="pdev-image-optimizer-overview-title">' . esc_html__( 'Overview', 'pdev-image-optimizer' ) . '</h3><strong>' . esc_html( $summary_title ) . '</strong><p>' . esc_html( $summary_text ) . '</p></div><a class="button button-secondary" href="' . esc_url( $status_url ) . '">' . esc_html__( 'View detailed status', 'pdev-image-optimizer' ) . '</a></div>';
+		echo '<div class="pdev-image-optimizer-overview-summary"><span class="pdev-image-optimizer-overview-summary-icon dashicons ' . esc_attr(
+			'ready' === $summary_type ? 'dashicons-yes-alt' : ( 'warning' === $summary_type ? 'dashicons-warning' : 'dashicons-dismiss' )
+		) . '" aria-hidden="true"></span><div><h3 id="pdev-image-optimizer-overview-title">' . esc_html__( 'Overview', 'pdev-image-optimizer' ) . '</h3><strong>' . esc_html( $summary_title ) . '</strong><p>' . esc_html( $summary_text ) . '</p></div><a class="button button-secondary" href="' . esc_url( $status_url ) . '">' . esc_html__(
+			'View detailed status',
+			'pdev-image-optimizer'
+		) . '</a></div>';
 		echo '<div class="pdev-image-optimizer-overview-grid">';
 		echo '<div class="pdev-image-optimizer-overview-panel"><h4>' . esc_html__( 'Image format support', 'pdev-image-optimizer' ) . '</h4><p>' . esc_html__( 'A working encoder test is performed, not just an extension check.', 'pdev-image-optimizer' ) . '</p><div class="pdev-image-optimizer-capability-list" role="list">';
 		$this->renderEncoderCapability( 'Imagick', extension_loaded( 'imagick' ) && class_exists( '\Imagick' ), $capabilities['Imagick'] ?? array(), $selected_format, $encoder_ready );
@@ -539,13 +558,13 @@ final class Page {
 			__( 'Selected output format', 'pdev-image-optimizer' ),
 			$encoder_ready
 				? sprintf(
-					/* translators: 1: selected image format, 2: available image driver names. */
+			/* translators: 1: selected image format, 2: available image driver names. */
 					__( '%1$s passed the encoding test with %2$s.', 'pdev-image-optimizer' ),
 					$selected_label,
 					implode( ' / ', $selected_drivers )
 				)
 				: sprintf(
-					/* translators: %s: selected image format. */
+			/* translators: %s: selected image format. */
 					__( 'Neither Imagick nor GD passed the %s encoding test. Select the other output format below if it is available, or ask your hosting provider to enable the required encoder.', 'pdev-image-optimizer' ),
 					$selected_label
 				),
@@ -562,12 +581,12 @@ final class Page {
 			__( 'WordPress', 'pdev-image-optimizer' ),
 			$wordpress_ready
 				? sprintf(
-					/* translators: %s: installed WordPress version. */
+			/* translators: %s: installed WordPress version. */
 					__( 'Version %s is installed and meets the requirement.', 'pdev-image-optimizer' ),
 					get_bloginfo( 'version' )
 				)
 				: sprintf(
-					/* translators: %s: installed WordPress version. */
+			/* translators: %s: installed WordPress version. */
 					__( 'WordPress %s is installed, but version 6.4 or newer is required. Create a backup, update WordPress from Dashboard > Updates, then reload this page.', 'pdev-image-optimizer' ),
 					get_bloginfo( 'version' )
 				),
@@ -584,12 +603,12 @@ final class Page {
 			__( 'PHP', 'pdev-image-optimizer' ),
 			$php_ready
 				? sprintf(
-					/* translators: %s: installed PHP version. */
+			/* translators: %s: installed PHP version. */
 					__( 'Version %s is installed and meets the requirement.', 'pdev-image-optimizer' ),
 					PHP_VERSION
 				)
 				: sprintf(
-					/* translators: %s: installed PHP version. */
+			/* translators: %s: installed PHP version. */
 					__( 'PHP %s is installed, but version 8.0 or newer is required. Change the PHP version in your hosting control panel or contact your hosting provider, then reload this page.', 'pdev-image-optimizer' ),
 					PHP_VERSION
 				),
@@ -612,19 +631,19 @@ final class Page {
 			$uploads_text = __( 'WordPress could not initialize filesystem access. Check the WordPress filesystem configuration and file ownership, or contact your hosting provider. PDEV Image Optimizer must be able to write files inside wp-content/uploads.', 'pdev-image-optimizer' );
 		} elseif ( ! empty( $upload['error'] ) ) {
 			$uploads_text = sprintf(
-				/* translators: %s: WordPress uploads directory error. */
+			/* translators: %s: WordPress uploads directory error. */
 				__( 'WordPress reported an uploads directory error: %s Check Settings > Media and the server configuration, then reload this page.', 'pdev-image-optimizer' ),
 				sanitize_text_field( (string) $upload['error'] )
 			);
 		} elseif ( $uploads_ready ) {
 			$uploads_text = sprintf(
-				/* translators: %s: uploads directory path. */
+			/* translators: %s: uploads directory path. */
 				__( 'The uploads directory is writable: %s', 'pdev-image-optimizer' ),
 				$uploads_path
 			);
 		} else {
 			$uploads_text = sprintf(
-				/* translators: %s: uploads directory path. */
+			/* translators: %s: uploads directory path. */
 				__( 'WordPress cannot write to the uploads directory: %s Check its permissions and ownership, or ask your hosting provider to make it writable by PHP.', 'pdev-image-optimizer' ),
 				'' !== $uploads_path ? $uploads_path : __( 'path unavailable', 'pdev-image-optimizer' )
 			);
@@ -633,12 +652,12 @@ final class Page {
 
 		$temporary_text = $temporary_ready
 			? sprintf(
-				/* translators: %s: PHP temporary directory path. */
+			/* translators: %s: PHP temporary directory path. */
 				__( 'The temporary directory is writable: %s', 'pdev-image-optimizer' ),
 				$temporary_path
 			)
 			: sprintf(
-				/* translators: %s: PHP temporary directory path. */
+			/* translators: %s: PHP temporary directory path. */
 				__( 'PHP cannot write to its temporary directory: %s Check upload_tmp_dir and directory permissions, or contact your hosting provider.', 'pdev-image-optimizer' ),
 				'' !== $temporary_path ? $temporary_path : __( 'path unavailable', 'pdev-image-optimizer' )
 			);
@@ -651,8 +670,13 @@ final class Page {
 			$conflict_actions = array();
 		} elseif ( ! empty( $conflicts['confirmed_count'] ) ) {
 			$conflict_text = sprintf(
-				/* translators: %d: number of detected conflicts. */
-				_n( '%d competing delivery rule was detected. Remove the listed rule or disable WebP, AVIF, CDN, offload, HTML replacement, or rewrite delivery in the conflicting plugin, then click Save settings.', '%d competing delivery rules were detected. Remove the listed rules or disable WebP, AVIF, CDN, offload, HTML replacement, or rewrite delivery in the conflicting plugins, then click Save settings.', $conflict_count, 'pdev-image-optimizer' ),
+			/* translators: %d: number of detected conflicts. */
+				_n(
+					'%d competing delivery rule was detected. Remove the listed rule or disable WebP, AVIF, CDN, offload, HTML replacement, or rewrite delivery in the conflicting plugin, then click Save settings.',
+					'%d competing delivery rules were detected. Remove the listed rules or disable WebP, AVIF, CDN, offload, HTML replacement, or rewrite delivery in the conflicting plugins, then click Save settings.',
+					$conflict_count,
+					'pdev-image-optimizer'
+				),
 				$conflict_count
 			);
 			$conflict_actions = array(
@@ -664,8 +688,13 @@ final class Page {
 			);
 		} else {
 			$conflict_text = sprintf(
-				/* translators: %d: number of detected potential plugin conflicts. */
-				_n( '%d active image-related plugin may overlap with PDEV Image Optimizer. Review it below and disable overlapping delivery features. No action is required if it only compresses original images.', '%d active image-related plugins may overlap with PDEV Image Optimizer. Review them below and disable overlapping delivery features. No action is required if they only compress original images.', $conflict_count, 'pdev-image-optimizer' ),
+			/* translators: %d: number of detected potential plugin conflicts. */
+				_n(
+					'%d active image-related plugin may overlap with PDEV Image Optimizer. Review it below and disable overlapping delivery features. No action is required if it only compresses original images.',
+					'%d active image-related plugins may overlap with PDEV Image Optimizer. Review them below and disable overlapping delivery features. No action is required if they only compress original images.',
+					$conflict_count,
+					'pdev-image-optimizer'
+				),
 				$conflict_count
 			);
 			$conflict_actions = array(
@@ -687,25 +716,25 @@ final class Page {
 			$note = $fallback_available
 				? __( 'Not installed; another available driver will be used automatically.', 'pdev-image-optimizer' )
 				: sprintf(
-					/* translators: %s: PHP extension name. */
+				/* translators: %s: PHP extension name. */
 					__( 'Ask your hosting provider to enable the PHP %s extension.', 'pdev-image-optimizer' ),
 					$driver
 				);
 		} elseif ( ! $selected_available ) {
 			$note = $fallback_available
 				? sprintf(
-					/* translators: %s: selected image format. */
+				/* translators: %s: selected image format. */
 					__( '%s encoding failed; another available driver will be used automatically.', 'pdev-image-optimizer' ),
 					strtoupper( $selected_format )
 				)
 				: ( 'Imagick' === $driver
 					? sprintf(
-						/* translators: %s: selected image format. */
+					/* translators: %s: selected image format. */
 						__( 'Ask your hosting provider to enable the %s encoder or delegate in ImageMagick.', 'pdev-image-optimizer' ),
 						strtoupper( $selected_format )
 					)
 					: sprintf(
-						/* translators: %s: selected image format. */
+					/* translators: %s: selected image format. */
 						__( 'Ask your hosting provider to enable GD with %s encoding support.', 'pdev-image-optimizer' ),
 						strtoupper( $selected_format )
 					) );
@@ -714,10 +743,12 @@ final class Page {
 		}
 
 		echo '<div class="pdev-image-optimizer-capability" role="listitem"><div><strong>' . esc_html( $driver ) . '</strong><span>' . esc_html( $installed ? __( 'Installed', 'pdev-image-optimizer' ) : __( 'Not installed', 'pdev-image-optimizer' ) ) . '</span><p>' . esc_html( $note ) . '</p></div><div class="pdev-image-optimizer-capability-formats">';
-		foreach ( array(
-			'webp' => 'WebP',
-			'avif' => 'AVIF',
-		) as $format => $label ) {
+		foreach (
+			array(
+				'webp' => 'WebP',
+				'avif' => 'AVIF',
+			) as $format => $label
+		) {
 			$available   = ! empty( $formats[ $format ] );
 			$is_selected = $format === $selected_format;
 			if ( $available ) {
@@ -821,6 +852,16 @@ final class Page {
 	}
 
 	/** @param array<string,mixed> $settings */
+	private function uninstallField( array $settings ): void {
+		echo '<div class="pdev-image-optimizer-field"><div><h3>' . esc_html__( 'Delete generated files on uninstall', 'pdev-image-optimizer' ) . '</h3><p>' . esc_html__(
+			'When the plugin is uninstalled, also delete every generated .pio.webp and .pio.avif file recorded by PDEV. Original images, legacy sidecars, and unregistered files are never removed. Leave this off to keep the optimized files after uninstalling.',
+			'pdev-image-optimizer'
+		) . '</p></div><label class="pdev-image-optimizer-toggle"><input type="checkbox" name="settings[delete_generated_on_uninstall]" value="1" ' . checked( ! empty( $settings['delete_generated_on_uninstall'] ), true, false ) . '><span></span><em>' . esc_html(
+			! empty( $settings['delete_generated_on_uninstall'] ) ? __( 'Enabled', 'pdev-image-optimizer' ) : __( 'Disabled', 'pdev-image-optimizer' )
+		) . '</em></label></div>';
+	}
+
+	/** @param array<string,mixed> $settings */
 	private function sourcesField( array $settings ): void {
 		$options = array(
 			'jpeg' => 'JPEG / JPG',
@@ -865,7 +906,7 @@ final class Page {
 		echo '<section class="pdev-image-optimizer-page-heading"><div><h2>' . esc_html__( 'Optimize media library', 'pdev-image-optimizer' ) . '</h2><p>' . esc_html__( 'Process existing WordPress attachments in small, restartable batches.', 'pdev-image-optimizer' ) . '</p></div></section>';
 		if ( get_option( Settings::REOPTIMIZE_OPTION, false ) ) {
 			echo '<div class="pdev-image-optimizer-alert is-warning" data-pdev-image-optimizer-reoptimization-notice><span class="dashicons dashicons-update"></span><div><strong>' . esc_html__( 'The conversion settings have changed', 'pdev-image-optimizer' ) . '</strong><p>' . esc_html__(
-				'Run the media library optimization again so existing images use the currently selected format and quality.',
+				'Previous WebP and AVIF sidecars are no longer served. Original images remain available until Media Library optimization generates the new PIO files.',
 				'pdev-image-optimizer'
 			) . '</p></div></div>';
 		}
@@ -972,6 +1013,38 @@ final class Page {
 			'pdev-image-optimizer'
 		) . '</p></div></div>';
 		echo '</div>';
+	}
+
+	private function renderCleanup(): void {
+		echo '<section class="pdev-image-optimizer-card pdev-image-optimizer-cleanup" data-pdev-image-optimizer-cleanup>';
+		echo '<div class="pdev-image-optimizer-card-heading"><div><h3>' . esc_html__( 'Optimized file cleanup', 'pdev-image-optimizer' ) . '</h3><p data-pdev-cleanup-summary>' . esc_html__(
+			'Scan the generated-file registry before deciding whether to delete anything.',
+			'pdev-image-optimizer'
+		) . '</p></div><div class="pdev-image-optimizer-cleanup-actions"><button type="button" class="button button-secondary" data-pdev-cleanup-scan>' . esc_html__( 'Scan obsolete files', 'pdev-image-optimizer' ) . '</button><button type="button" class="button button-secondary" data-pdev-cleanup-scan-all>' . esc_html__(
+			'Scan all generated files',
+			'pdev-image-optimizer'
+		) . '</button><button type="button" class="button button-secondary pdev-image-optimizer-delete" data-pdev-cleanup-delete disabled>' . esc_html__( 'Delete previewed files', 'pdev-image-optimizer' ) . '</button></div></div>';
+		echo '<div class="pdev-image-optimizer-progress"><span data-pdev-cleanup-progress style="width:0%"></span></div>';
+		echo '<div class="pdev-image-optimizer-stats"><div><span>' . esc_html__( 'Registry records scanned', 'pdev-image-optimizer' ) . '</span><strong data-pdev-cleanup-scanned>0</strong></div><div><span>' . esc_html__( 'Candidates', 'pdev-image-optimizer' ) . '</span><strong data-pdev-cleanup-candidates>0</strong></div><div><span>' . esc_html__(
+			'Preview size',
+			'pdev-image-optimizer'
+		) . '</span><strong data-pdev-cleanup-bytes>0 B</strong></div><div><span>' . esc_html__( 'Deleted', 'pdev-image-optimizer' ) . '</span><strong data-pdev-cleanup-deleted>0</strong></div></div>';
+		echo '<div class="pdev-image-optimizer-cleanup-reasons"><span>' . esc_html__( 'Current format:', 'pdev-image-optimizer' ) . ' <strong data-pdev-cleanup-current>0</strong></span><span>' . esc_html__( 'Missing source:', 'pdev-image-optimizer' ) . ' <strong data-pdev-cleanup-missing>0</strong></span><span>' . esc_html__(
+			'Inactive format:',
+			'pdev-image-optimizer'
+		) . ' <strong data-pdev-cleanup-inactive>0</strong></span><span>' . esc_html__( 'Stale attachment owner:', 'pdev-image-optimizer' ) . ' <strong data-pdev-cleanup-stale>0</strong></span><span>' . esc_html__( 'Skipped:', 'pdev-image-optimizer' ) . ' <strong data-pdev-cleanup-skipped>0</strong></span></div>';
+		echo '<div class="pdev-image-optimizer-log" data-pdev-cleanup-log hidden></div>';
+
+		echo '<div class="pdev-image-optimizer-cleanup-notes">';
+		echo '<div class="pdev-image-optimizer-alert is-info"><span class="dashicons dashicons-filter"></span><div><strong>' . esc_html__( 'Two scan modes', 'pdev-image-optimizer' ) . '</strong>';
+		echo '<p><strong>' . esc_html__( 'Scan obsolete files', 'pdev-image-optimizer' ) . '</strong> ' . esc_html__( 'previews only outdated outputs (wrong format, missing source, replaced thumbnails).', 'pdev-image-optimizer' ) . '</p>';
+		echo '<p><strong>' . esc_html__( 'Scan all generated files', 'pdev-image-optimizer' ) . '</strong> ' . esc_html__( 'also previews current outputs; deleting those clears the optimization state so the Media Library and theme are re-optimized on the next run.', 'pdev-image-optimizer' ) . '</p></div></div>';
+		echo '<div class="pdev-image-optimizer-alert is-info"><span class="dashicons dashicons-shield"></span><div><strong>' . esc_html__( 'What is protected', 'pdev-image-optimizer' ) . '</strong>';
+		echo '<p>' . esc_html__( 'Only exact .pio.webp and .pio.avif outputs recorded by PDEV are ever deleted. Original images, legacy sidecars, and unregistered files are always excluded.', 'pdev-image-optimizer' ) . '</p></div></div>';
+		echo '<p>' . esc_html__( 'Removing the plugin does not delete the generated files. Run “Scan all generated files” here first, or enable “Delete generated files on uninstall” in Settings.', 'pdev-image-optimizer' ) . '</p></div></div>';
+		echo '</div>';
+
+		echo '</section>';
 	}
 
 	private function renderCloudflare(): void {

@@ -759,6 +759,141 @@
 		});
 	}
 
+	const cleanup = document.querySelector('[data-pdev-image-optimizer-cleanup]');
+	if (cleanup) {
+		const scanButton = cleanup.querySelector('[data-pdev-cleanup-scan]');
+		const scanAllButton = cleanup.querySelector('[data-pdev-cleanup-scan-all]');
+		const deleteButton = cleanup.querySelector('[data-pdev-cleanup-delete]');
+		const summary = cleanup.querySelector('[data-pdev-cleanup-summary]');
+		const progress = cleanup.querySelector('[data-pdev-cleanup-progress]');
+		const nodes = {
+			scanned: cleanup.querySelector('[data-pdev-cleanup-scanned]'),
+			candidates: cleanup.querySelector('[data-pdev-cleanup-candidates]'),
+			bytes: cleanup.querySelector('[data-pdev-cleanup-bytes]'),
+			deleted: cleanup.querySelector('[data-pdev-cleanup-deleted]'),
+			current: cleanup.querySelector('[data-pdev-cleanup-current]'),
+			missing: cleanup.querySelector('[data-pdev-cleanup-missing]'),
+			inactive: cleanup.querySelector('[data-pdev-cleanup-inactive]'),
+			stale: cleanup.querySelector('[data-pdev-cleanup-stale]'),
+			skipped: cleanup.querySelector('[data-pdev-cleanup-skipped]'),
+		};
+		const log = cleanup.querySelector('[data-pdev-cleanup-log]');
+		let report = null;
+		let busy = false;
+
+		const formatCleanupBytes = (bytes) => {
+			const value = Math.max(0, Number(bytes) || 0);
+			if (value < 1024) return `${value} B`;
+			const units = ['KB', 'MB', 'GB', 'TB'];
+			const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)) - 1, units.length - 1);
+			return `${(value / 1024 ** (index + 1)).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${units[index]}`;
+		};
+
+		const setCleanupBusy = (value) => {
+			busy = value;
+			scanButton.disabled = value;
+			scanAllButton.disabled = value;
+			const canDelete =
+				report &&
+				(report.phase === 'preview' || (report.phase === 'deleting' && !report.done)) &&
+				Number(report.candidates || 0) > 0;
+			deleteButton.disabled = value || !canDelete;
+		};
+
+		const renderCleanup = (result) => {
+			report = result;
+			nodes.scanned.textContent = Number(result.scanned || 0).toLocaleString();
+			nodes.candidates.textContent = Number(result.candidates || 0).toLocaleString();
+			nodes.bytes.textContent = formatCleanupBytes(result.bytes || 0);
+			nodes.deleted.textContent = Number(result.deleted || 0).toLocaleString();
+			nodes.current.textContent = Number(result.current_format || 0).toLocaleString();
+			nodes.missing.textContent = Number(result.missing_source || 0).toLocaleString();
+			nodes.inactive.textContent = Number(result.inactive_format || 0).toLocaleString();
+			nodes.stale.textContent = Number(result.stale_owner || 0).toLocaleString();
+			nodes.skipped.textContent = Number(result.skipped || 0).toLocaleString();
+			progress.style.width = result.done ? '100%' : '50%';
+			if (result.phase === 'preview') {
+				const scope = result.mode === 'all' ? 'generated' : 'obsolete';
+				summary.textContent = `${result.candidates} ${scope} files (${formatCleanupBytes(result.bytes)}) are eligible for deletion.`;
+			} else if (result.phase === 'deleted') {
+				summary.textContent = `${result.deleted} files deleted; ${formatCleanupBytes(result.freed_bytes)} freed.`;
+			} else if (result.phase === 'scanning') {
+				summary.textContent = 'Scanning registered generated files…';
+			}
+			const errors = Array.isArray(result.errors) ? result.errors : [];
+			log.hidden = errors.length === 0;
+			log.textContent = errors.join('\n');
+			setCleanupBusy(busy);
+		};
+
+		const cleanupRequest = async (method, suffix = '', body = null) => {
+			const response = await fetch(`${window.pdevImageOptimizerAdmin.cleanupEndpoint}${suffix}`, {
+				method,
+				headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': window.pdevImageOptimizerAdmin.nonce },
+				body: body ? JSON.stringify(body) : undefined,
+			});
+			const result = await response.json();
+			if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
+			return result;
+		};
+
+		const failCleanup = (error) => {
+			log.hidden = false;
+			log.textContent = error.message || window.pdevImageOptimizerAdmin.i18n.cleanupFailed;
+		};
+
+		const runScan = async (mode) => {
+			setCleanupBusy(true);
+			try {
+				let result = await cleanupRequest('POST', '/scan', mode === 'all' ? { mode: 'all' } : {});
+				renderCleanup(result);
+				while (!result.done) {
+					result = await cleanupRequest('POST', '/scan', { run_id: result.run_id });
+					renderCleanup(result);
+					await new Promise((resolve) => window.setTimeout(resolve, 250));
+				}
+			} catch (error) {
+				failCleanup(error);
+			} finally {
+				setCleanupBusy(false);
+			}
+		};
+
+		scanButton.addEventListener('click', () => runScan('obsolete'));
+		scanAllButton.addEventListener('click', () => runScan('all'));
+
+		deleteButton.addEventListener('click', async () => {
+			if (!report || !['preview', 'deleting'].includes(report.phase)) return;
+			const template =
+				report.mode === 'all'
+					? window.pdevImageOptimizerAdmin.i18n.cleanupConfirmAll
+					: window.pdevImageOptimizerAdmin.i18n.cleanupConfirm;
+			const message = template
+				.replace('%1$d', Number(report.candidates || 0).toLocaleString())
+				.replace('%2$s', formatCleanupBytes(report.bytes || 0));
+			if (!window.confirm(message)) return;
+			setCleanupBusy(true);
+			try {
+				let result = await cleanupRequest('POST', '/delete', { run_id: report.run_id, confirm: true });
+				renderCleanup(result);
+				while (!result.done) {
+					result = await cleanupRequest('POST', '/delete', { run_id: report.run_id, confirm: true });
+					renderCleanup(result);
+				}
+			} catch (error) {
+				failCleanup(error);
+			} finally {
+				setCleanupBusy(false);
+			}
+		});
+
+		setCleanupBusy(true);
+		cleanupRequest('GET')
+			.then(renderCleanup)
+			.catch(failCleanup)
+			.finally(() => setCleanupBusy(false));
+	}
+
 	const copy = document.querySelector('[data-pdev-image-optimizer-copy]');
 	const nginx = document.querySelector('[data-pdev-image-optimizer-nginx]');
 	if (copy && nginx) {

@@ -18,19 +18,23 @@ final class Settings {
 	public const OPTIMIZATION_JOB_OPTION   = 'pdev_image_optimizer_job';
 	public const OPTIMIZATION_LOCK_OPTION  = 'pdev_image_optimizer_job_lock';
 	public const DELIVERY_TEST_OPTION      = 'pdev_image_optimizer_delivery_test';
+	public const SIDECAR_UPGRADE_OPTION    = 'pdev_image_optimizer_sidecar_upgrade';
+	public const SIDECAR_NAMING_VERSION    = 'pio-v1';
+	public const CLEANUP_JOB_OPTION        = 'pdev_image_optimizer_cleanup_job';
 
-	/** @return array{output_format:string,source_formats:string[],quality:int,auto_conversion:bool,optimize_theme_images:bool} */
+	/** @return array{output_format:string,source_formats:string[],quality:int,auto_conversion:bool,optimize_theme_images:bool,delete_generated_on_uninstall:bool} */
 	public static function defaults(): array {
 		return array(
-			'output_format'         => 'webp',
-			'source_formats'        => array( 'jpeg', 'png' ),
-			'quality'               => 75,
-			'auto_conversion'       => true,
-			'optimize_theme_images' => false,
+			'output_format'                 => 'webp',
+			'source_formats'                => array( 'jpeg', 'png' ),
+			'quality'                       => 75,
+			'auto_conversion'               => true,
+			'optimize_theme_images'         => false,
+			'delete_generated_on_uninstall' => false,
 		);
 	}
 
-	/** @return array{output_format:string,source_formats:string[],quality:int,auto_conversion:bool,optimize_theme_images:bool} */
+	/** @return array{output_format:string,source_formats:string[],quality:int,auto_conversion:bool,optimize_theme_images:bool,delete_generated_on_uninstall:bool} */
 	public static function get(): array {
 		$value = get_option( self::OPTION_NAME, array() );
 
@@ -52,11 +56,12 @@ final class Settings {
 		}
 
 		return array(
-			'output_format'         => $output,
-			'source_formats'        => $sources,
-			'quality'               => max( 1, min( 100, absint( $input['quality'] ?? $defaults['quality'] ) ) ),
-			'auto_conversion'       => ! empty( $input['auto_conversion'] ),
-			'optimize_theme_images' => ! empty( $input['optimize_theme_images'] ),
+			'output_format'                 => $output,
+			'source_formats'                => $sources,
+			'quality'                       => max( 1, min( 100, absint( $input['quality'] ?? $defaults['quality'] ) ) ),
+			'auto_conversion'               => ! empty( $input['auto_conversion'] ),
+			'optimize_theme_images'         => ! empty( $input['optimize_theme_images'] ),
+			'delete_generated_on_uninstall' => ! empty( $input['delete_generated_on_uninstall'] ),
 		);
 	}
 
@@ -86,7 +91,7 @@ final class Settings {
 			)
 		);
 
-		return hash( 'sha256', is_string( $encoded ) ? $encoded : '' );
+		return hash( 'sha256', self::SIDECAR_NAMING_VERSION . '|' . ( is_string( $encoded ) ? $encoded : '' ) );
 	}
 
 	/** @param array<string,mixed>|null $settings */

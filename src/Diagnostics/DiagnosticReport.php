@@ -134,7 +134,7 @@ final class DiagnosticReport {
 				'rewrite_status'            => $rules->status( $rewrite_status_code ),
 				'live_delivery_test'        => null === $delivery_test ? array( 'tested' => false ) : $delivery_test,
 				'original_urls_unchanged'   => true,
-				'sidecar_naming'            => 'original.ext.' . $settings['output_format'],
+				'sidecar_naming'            => 'original.ext.pio.' . $settings['output_format'],
 				'accept_header_negotiation' => true,
 				'nginx_manual_config'       => $rules->isNginx(),
 			),

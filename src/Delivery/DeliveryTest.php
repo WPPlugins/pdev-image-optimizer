@@ -3,6 +3,7 @@
 namespace PDEV\ImageOptimizer\Delivery;
 
 use PDEV\ImageOptimizer\Conversion\Converter;
+use PDEV\ImageOptimizer\Conversion\SidecarPath;
 use PDEV\ImageOptimizer\Diagnostics\ErrorLog;
 use PDEV\ImageOptimizer\Filesystem;
 use PDEV\ImageOptimizer\Settings;
@@ -51,7 +52,7 @@ final class DeliveryTest {
 
 			$filename = 'pdev-image-optimizer-delivery-test-' . strtolower( wp_generate_password( 10, false, false ) ) . '.' . $source_ext;
 			$source   = trailingslashit( $directory ) . $filename;
-			$sidecar  = $source . '.' . $format;
+			$sidecar  = ( new SidecarPath() )->for( $source, $format );
 			// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- Decodes a fixed, transparent one-pixel PNG used only for the local delivery test.
 			$png = base64_decode( 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAADElEQVQImWNgYGAAAAAEAAGjChXjAAAAAElFTkSuQmCC', true );
 
@@ -83,6 +84,7 @@ final class DeliveryTest {
 					'timeout'             => 15,
 					'redirection'         => 3,
 					'limit_response_size' => 1048576,
+					'sslverify'           => $this->shouldVerifySsl( $url ),
 					'headers'             => array(
 						'Accept'        => 'image/' . $format,
 						'Cache-Control' => 'no-cache',
@@ -165,6 +167,18 @@ final class DeliveryTest {
 		update_option( Settings::DELIVERY_TEST_OPTION, $result, false );
 
 		return $result;
+	}
+
+	/**
+	 * Skip TLS verification for a same-host loopback, as WordPress core does for
+	 * its own loopback checks, so a self-signed local certificate does not make
+	 * working delivery look broken. External uploads hosts are still verified.
+	 */
+	private function shouldVerifySsl( string $url ): bool {
+		$target = wp_parse_url( $url, PHP_URL_HOST );
+		$home   = wp_parse_url( home_url(), PHP_URL_HOST );
+
+		return ! ( is_string( $target ) && is_string( $home ) && strtolower( $target ) === strtolower( $home ) );
 	}
 
 	/** @return array{success:bool,message:string,response_code:int,content_type:string,tested_at_utc:string,signature:string}|null */

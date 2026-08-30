@@ -229,6 +229,10 @@
 	box-shadow: 0 1px 1px rgb(0 0 0 / 3%);
 }
 
+.pdev-image-optimizer-card + .pdev-image-optimizer-page-heading {
+	margin-top: 24px;
+}
+
 .pdev-image-optimizer-overview {
 	overflow: hidden;
 	margin-bottom: 24px;
@@ -344,6 +348,14 @@
 	border-top: 1px solid #ededed;
 }
 
+.pdev-image-optimizer-capability > div:not([class]) {
+	grid-column: 1 / -1;
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	column-gap: 8px;
+}
+
 .pdev-image-optimizer-capability:first-child,
 .pdev-image-optimizer-requirement:first-child {
 	border-top: 0;
@@ -355,23 +367,22 @@
 }
 
 .pdev-image-optimizer-capability > div:first-child span {
-	margin-top: 2px;
 	color: var(--pdev-image-optimizer-muted);
 	font-size: 12px;
 }
 
 .pdev-image-optimizer-capability > div:first-child p {
-	max-width: 360px;
 	margin: 5px 0 0;
 	color: var(--pdev-image-optimizer-muted);
 	font-size: 12px;
+	width: 100%;
 }
 
 .pdev-image-optimizer-capability-formats {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 6px;
-	justify-content: flex-end;
+	justify-content: flex-start;
 }
 
 .pdev-image-optimizer-check-badge {
@@ -1190,4 +1201,57 @@
 	.pdev-image-optimizer-wrap * {
 		transition: none !important;
 	}
+}
+.pdev-image-optimizer-cleanup-actions,
+.pdev-image-optimizer-cleanup-reasons {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px;
+}
+
+.pdev-image-optimizer-cleanup-reasons {
+	padding-right: 24px;
+	padding-left: 24px;
+}
+
+.pdev-image-optimizer-delete {
+	color: #b32d2e;
+	border-color: #b32d2e;
+}
+
+.pdev-image-optimizer-cleanup-notes {
+	display: grid;
+	gap: 12px;
+	margin-top: 20px;
+	padding: 20px 24px 24px;
+	border-top: 1px solid var(--pdev-image-optimizer-border);
+}
+
+.pdev-image-optimizer-cleanup-notes .pdev-image-optimizer-alert {
+	margin: 0;
+	padding: 13px 16px;
+}
+
+.pdev-image-optimizer-cleanup-notes .pdev-image-optimizer-alert > .dashicons {
+	flex: 0 0 auto;
+	margin-top: 1px;
+	color: #6b93b8;
+}
+
+.pdev-image-optimizer-cleanup-notes .pdev-image-optimizer-alert.is-warning > .dashicons {
+	color: #b08000;
+}
+
+.pdev-image-optimizer-cleanup-notes .pdev-image-optimizer-alert > div > strong {
+	display: block;
+	margin-bottom: 2px;
+}
+
+.pdev-image-optimizer-cleanup-notes .pdev-image-optimizer-alert p {
+	margin: 4px 0 0;
+	color: #50575e;
+}
+
+.pdev-image-optimizer-cleanup-notes .pdev-image-optimizer-alert p strong {
+	color: #1d2327;
 }

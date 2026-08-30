@@ -8,7 +8,9 @@ use PDEV\ImageOptimizer\Delivery\ApacheRules;
 use PDEV\ImageOptimizer\Delivery\DeliveryTest;
 use PDEV\ImageOptimizer\Diagnostics\ErrorLog;
 use PDEV\ImageOptimizer\Rest\BulkRoute;
+use PDEV\ImageOptimizer\Rest\CleanupRoute;
 use PDEV\ImageOptimizer\Rest\ThumbnailRoute;
+use PDEV\ImageOptimizer\Storage\SidecarRegistry;
 use PDEV\ImageOptimizer\Thumbnails\ThumbnailReport;
 use PDEV\ImageOptimizer\Thumbnails\ThumbnailService;
 
@@ -28,8 +30,10 @@ final class Plugin {
 		$page            = new Page( $converter );
 		$route           = new BulkRoute( $converter );
 		$thumbnail_route = new ThumbnailRoute( new ThumbnailService( $converter ) );
+		$cleanup_route   = new CleanupRoute();
 
 		add_action( 'admin_menu', array( $page, 'registerMenu' ), PHP_INT_MAX - 1 );
+		add_action( 'init', array( self::class, 'maybeUpgrade' ), 1 );
 		add_action( 'admin_enqueue_scripts', array( $page, 'enqueueAssets' ) );
 		add_action( 'admin_post_pdev_image_optimizer_save_settings', array( $page, 'saveSettings' ) );
 		add_action( 'admin_post_pdev_image_optimizer_download_diagnostic', array( $page, 'downloadDiagnosticReport' ) );
@@ -40,15 +44,21 @@ final class Plugin {
 		add_action( 'admin_post_pdev_image_optimizer_test_delivery', array( $page, 'testDelivery' ) );
 		add_action( 'rest_api_init', array( $route, 'register' ) );
 		add_action( 'rest_api_init', array( $thumbnail_route, 'register' ) );
+		add_action( 'rest_api_init', array( $cleanup_route, 'register' ) );
 		add_filter( 'plugin_action_links_' . plugin_basename( PDEV_IMAGE_OPTIMIZER_FILE ), array( $page, 'pluginLinks' ) );
 		add_action( 'add_attachment', array( ThumbnailReport::class, 'invalidate' ) );
 		add_action( 'edit_attachment', array( ThumbnailReport::class, 'invalidate' ) );
 		add_action( 'delete_attachment', array( ThumbnailReport::class, 'invalidate' ) );
 		add_filter( 'wp_update_attachment_metadata', array( ThumbnailReport::class, 'invalidateForMetadata' ), 5 );
-
-		if ( Settings::get()['auto_conversion'] ) {
-			add_filter( 'wp_update_attachment_metadata', array( $converter, 'convertUpdatedAttachment' ), 20, 2 );
-		}
+		add_action(
+			'init',
+			static function () use ( $converter ): void {
+				if ( Settings::get()['auto_conversion'] ) {
+					add_filter( 'wp_update_attachment_metadata', array( $converter, 'convertUpdatedAttachment' ), 20, 2 );
+				}
+			},
+			2
+		);
 
 		add_filter( 'wp_delete_file', array( $converter, 'deleteSidecars' ) );
 		add_action( 'switch_theme', array( self::class, 'handleThemeSwitch' ), 10, 3 );
@@ -64,11 +74,27 @@ final class Plugin {
 			add_option( Settings::OPTION_NAME, Settings::defaults(), '', false );
 		}
 
+		SidecarRegistry::install();
+		update_option( Settings::SIDECAR_UPGRADE_OPTION, Settings::SIDECAR_NAMING_VERSION, false );
 		( new ApacheRules() )->sync();
+	}
+
+	public static function maybeUpgrade(): void {
+		if ( Settings::SIDECAR_NAMING_VERSION === get_option( Settings::SIDECAR_UPGRADE_OPTION, '' ) ) {
+			return;
+		}
+
+		SidecarRegistry::install();
+		( new ApacheRules() )->sync();
+		DeliveryTest::clear();
+		update_option( Settings::REOPTIMIZE_OPTION, true, false );
+		Settings::resetOptimizationJob();
+		update_option( Settings::SIDECAR_UPGRADE_OPTION, Settings::SIDECAR_NAMING_VERSION, false );
 	}
 
 	public static function deactivate(): void {
 		delete_option( Settings::THEME_SCAN_OPTION );
+		delete_option( Settings::CLEANUP_JOB_OPTION );
 		Settings::resetOptimizationJob();
 		DeliveryTest::clear();
 		( new ApacheRules() )->remove();

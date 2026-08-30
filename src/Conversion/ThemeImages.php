@@ -6,6 +6,7 @@ use FilesystemIterator;
 use PDEV\ImageOptimizer\Filesystem;
 use PDEV\ImageOptimizer\Diagnostics\ErrorLog;
 use PDEV\ImageOptimizer\Settings;
+use PDEV\ImageOptimizer\Storage\SidecarRegistry;
 use PDEV\ImageOptimizer\Storage\StorageStats;
 use RecursiveCallbackFilterIterator;
 use RecursiveDirectoryIterator;
@@ -53,15 +54,14 @@ final class ThemeImages {
 				continue;
 			}
 
-			$path      = wp_normalize_path( $item->getPathname() );
+			$path = wp_normalize_path( $item->getPathname() );
+			if ( null !== ( new SidecarPath() )->parse( $path ) ) {
+				continue;
+			}
 			$extension = strtolower( $item->getExtension() );
 			$sourceKey = in_array( $extension, array( 'jpg', 'jpeg' ), true ) ? 'jpeg' : $extension;
 
 			if ( ! in_array( $sourceKey, $settings['source_formats'], true ) ) {
-				continue;
-			}
-
-			if ( preg_match( '/\.(?:jpe?g|png|gif|webp)\.(?:webp|avif)$/i', $path ) ) {
 				continue;
 			}
 
@@ -243,6 +243,17 @@ final class ThemeImages {
 			$item_errors = array();
 			try {
 				$converted = $this->converter->convertFile( $path, true );
+				if ( $converted ) {
+					$output = ( new SidecarPath() )->for( $path, Settings::get()['output_format'] );
+					try {
+						( new SidecarRegistry() )->record( $path, $output, 'theme', null );
+					} catch ( Throwable $exception ) {
+						if ( $filesystem->is_file( $output ) ) {
+							$filesystem->delete( $output );
+						}
+						throw $exception;
+					}
+				}
 				++$result[ $converted ? 'converted' : 'skipped' ];
 				$manifest[ $this->relativePath( $path ) ] = array(
 					'signature' => $signature,

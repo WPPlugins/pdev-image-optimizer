@@ -2,7 +2,7 @@
 /**
  * Plugin Name: PDEV Image Optimizer
  * Description: Converts WordPress media images to WebP or AVIF and serves them with Apache or Nginx.
- * Version: 1.2.1
+ * Version: 1.3.0
  * Author: Grzegorz Puszka
  * Author URI: https://puszka.dev
  * Text Domain: pdev-image-optimizer
@@ -16,7 +16,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'PDEV_IMAGE_OPTIMIZER_VERSION', '1.2.1' );
+define( 'PDEV_IMAGE_OPTIMIZER_VERSION', '1.3.0' );
 define( 'PDEV_IMAGE_OPTIMIZER_FILE', __FILE__ );
 define( 'PDEV_IMAGE_OPTIMIZER_PATH', plugin_dir_path( __FILE__ ) );
 define( 'PDEV_IMAGE_OPTIMIZER_URL', plugin_dir_url( __FILE__ ) );

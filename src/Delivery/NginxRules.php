@@ -44,7 +44,7 @@ final class NginxRules {
 				'# Add the map block inside the http context:',
 				'map $http_accept $pdev_image_optimizer_suffix {',
 				'    default "";',
-				"    ~*{$mime} \".{$format}\";",
+				"    ~*{$mime} \".pio.{$format}\";",
 				'}',
 				'',
 				'# Add the location block inside the website server context:',

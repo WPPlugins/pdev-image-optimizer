@@ -3,6 +3,7 @@
 namespace PDEV\ImageOptimizer\Storage;
 
 use PDEV\ImageOptimizer\Filesystem;
+use PDEV\ImageOptimizer\Conversion\SidecarPath;
 use PDEV\ImageOptimizer\Settings;
 
 final class StorageStats {
@@ -33,7 +34,7 @@ final class StorageStats {
 		$converted   = array_fill_keys( array_map( 'wp_normalize_path', $converted_paths ), true );
 
 		foreach ( array_unique( array_map( 'wp_normalize_path', $paths ) ) as $source ) {
-			$output = $source . '.' . $format;
+			$output = ( new SidecarPath() )->for( $source, $format );
 			if ( ! $filesystem->is_file( $source ) || ! $filesystem->is_file( $output ) ) {
 				continue;
 			}
