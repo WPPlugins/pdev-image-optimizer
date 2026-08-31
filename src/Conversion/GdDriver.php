@@ -104,7 +104,7 @@ final class GdDriver implements DriverInterface {
 		try {
 			$saved = 'webp' === $format
 				? imagewebp( $image, $destination, $quality )
-				: imageavif( $image, $destination, $quality );
+				: imageavif( $image, $destination, $quality, self::avifSpeed() );
 		} finally {
 			imagedestroy( $image );
 		}
@@ -112,6 +112,17 @@ final class GdDriver implements DriverInterface {
 		if ( ! $saved ) {
 			throw new RuntimeException( esc_html__( 'GD could not save the converted image.', 'pdev-image-optimizer' ) );
 		}
+	}
+
+	/**
+	 * AVIF encoder speed for GD's imageavif(): 0 (slow, small) to 10 (fast).
+	 *
+	 * Mirrors the Imagick driver so a slow encode cannot stall a bulk batch long
+	 * enough for the web server to drop the connection. Shares the
+	 * `pdev_image_optimizer_avif_speed` filter (0-9 there, clamped to 0-10 here).
+	 */
+	private static function avifSpeed(): int {
+		return max( 0, min( 10, (int) apply_filters( 'pdev_image_optimizer_avif_speed', 7 ) ) );
 	}
 
 	/** @param \GdImage|resource $image

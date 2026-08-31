@@ -6,9 +6,19 @@ use RuntimeException;
 
 final class ImagickDriver implements DriverInterface {
 
-	private const MEMORY_LIMIT_BYTES = 134217728; // 128 MB.
-	private const MAP_LIMIT_BYTES    = 268435456; // 256 MB.
-	private const DISK_LIMIT_BYTES   = 536870912; // 512 MB.
+	/*
+	 * Pixel-cache ceilings. ImageMagick fills memory first, then a memory-mapped
+	 * temp file, then a plain disk file, and aborts with "cache resources
+	 * exhausted" once all three are used up. A Q16-HDRI build needs 16 bytes per
+	 * pixel, so one image at the plugin's 25 MP safe cap is ~400 MB of cache, and
+	 * the orientation pass briefly holds a second copy. The map and disk tiers
+	 * (both backed by files, not the PHP heap) are sized to cover that; memory
+	 * stays conservative for shared hosting. All adjustable through the
+	 * pdev_image_optimizer_imagick_resource_limits filter.
+	 */
+	private const MEMORY_LIMIT_BYTES = 268435456;  // 256 MB.
+	private const MAP_LIMIT_BYTES    = 1073741824; // 1 GB.
+	private const DISK_LIMIT_BYTES   = 3221225472; // 3 GB.
 	private const TIME_LIMIT_SECONDS = 30;
 	private const THREAD_LIMIT       = 1;
 	/** @var array<string,bool> */
@@ -108,6 +118,7 @@ final class ImagickDriver implements DriverInterface {
 
 			if ( 'avif' === $format ) {
 				$image->setOption( 'quality', (string) $quality );
+				$image->setOption( 'heic:speed', (string) self::avifSpeed() );
 			}
 
 			if ( ! $image->writeImage( $destination ) ) {
@@ -122,6 +133,17 @@ final class ImagickDriver implements DriverInterface {
 			}
 			$this->restoreResourceLimits( $previous_limits );
 		}
+	}
+
+	/**
+	 * AVIF encoder speed passed to libaom through Imagick's `heic:speed` option.
+	 *
+	 * Higher is faster. The encoder's slow default can push a single large image
+	 * past the per-file time limit, which stalls a bulk batch long enough for the
+	 * web server to drop the connection and leave the job lock held. 0-9.
+	 */
+	private static function avifSpeed(): int {
+		return max( 0, min( 9, (int) apply_filters( 'pdev_image_optimizer_avif_speed', 7 ) ) );
 	}
 
 	/** @param array<int,int|float> $previous_limits */

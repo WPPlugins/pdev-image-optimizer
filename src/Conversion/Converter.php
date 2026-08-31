@@ -99,7 +99,11 @@ final class Converter {
 
 		$output   = ( new SidecarPath() )->for( $source, $settings['output_format'] );
 		$registry = new SidecarRegistry();
-		if ( $filesystem->is_file( $output ) && ! $registry->isOwnedOutput( $source, $output, $settings['output_format'] ) ) {
+		if (
+			$filesystem->is_file( $output )
+			&& ! $registry->isOwnedOutput( $source, $output, $settings['output_format'] )
+			&& ! $this->isReclaimableSidecar( $output, $settings['output_format'] )
+		) {
 			throw new RuntimeException( esc_html__( 'A file with PDEV’s reserved optimized-image name already exists and was not created by PDEV. It was not replaced.', 'pdev-image-optimizer' ) );
 		}
 
@@ -231,13 +235,55 @@ final class Converter {
 	}
 
 	public function driverFor( string $format ): ?DriverInterface {
-		foreach ( $this->drivers as $driver ) {
+		foreach ( $this->orderedDrivers() as $driver ) {
 			if ( $driver->supports( $format ) ) {
 				return $driver;
 			}
 		}
 
 		return null;
+	}
+
+	/**
+	 * Driver preference order. Imagick first, GD as a fallback, unless the
+	 * `pdev_image_optimizer_preferred_driver` filter returns 'gd' or 'imagick',
+	 * which moves that driver to the front. The capability probe still runs, so
+	 * forcing a driver that cannot encode the format falls back to the other.
+	 *
+	 * @return DriverInterface[]
+	 */
+	private function orderedDrivers(): array {
+		$preferred = sanitize_key( (string) apply_filters( 'pdev_image_optimizer_preferred_driver', '' ) );
+		if ( 'gd' !== $preferred && 'imagick' !== $preferred ) {
+			return $this->drivers;
+		}
+
+		$match = array();
+		$rest  = array();
+		foreach ( $this->drivers as $driver ) {
+			if ( 0 === strcasecmp( $driver->name(), $preferred ) ) {
+				$match[] = $driver;
+			} else {
+				$rest[] = $driver;
+			}
+		}
+
+		return array_merge( $match, $rest );
+	}
+
+	/**
+	 * Whether an unregistered file sitting at the canonical `.pio.<format>` path
+	 * can be treated as an earlier PDEV conversion the registry lost track of,
+	 * rather than a foreign file to protect.
+	 *
+	 * The `.pio.` infix is reserved for this plugin, so a file there that really
+	 * is an image of the expected format is almost certainly ours, orphaned from
+	 * the registry by a site move, database migration, or restore from backup.
+	 * Re-converting it re-establishes the registry record. Anything that is not
+	 * such an image keeps the hard refusal.
+	 */
+	private function isReclaimableSidecar( string $output, string $format ): bool {
+		return wp_get_image_mime( $output ) === 'image/' . $format;
 	}
 
 	private function isAnimatedGif( string $path ): bool {

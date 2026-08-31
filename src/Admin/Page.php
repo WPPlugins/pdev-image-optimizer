@@ -222,7 +222,17 @@ final class Page {
 			admin_url( 'tools.php' )
 		);
 
-		wp_safe_redirect( $redirect . '#pdev-image-optimizer-overview-title' );
+		// Land the reader on the block that carries the result. When a competing
+		// rewrite rule was detected the "Test image delivery" button lives in that
+		// conflict block, so scroll there; otherwise the Overview summary.
+		try {
+			$has_conflict = ( new ImageConflictDetector() )->detect()['confirmed_count'] > 0;
+		} catch ( \Throwable $exception ) {
+			$has_conflict = false;
+		}
+		$anchor = $has_conflict ? '#pdev-image-optimizer-conflict-details' : '#pdev-image-optimizer-overview-title';
+
+		wp_safe_redirect( $redirect . $anchor );
 		exit;
 	}
 
@@ -349,15 +359,30 @@ final class Page {
 		}
 
 		echo '<section class="pdev-image-optimizer-page-heading"><div><h2>' . esc_html__( 'Conversion settings', 'pdev-image-optimizer' ) . '</h2><p>' . esc_html__( 'Choose one modern output format. PDEV Image Optimizer automatically uses Imagick first and GD as a fallback.', 'pdev-image-optimizer' ) . '</p></div></section>';
-		$this->renderSettingsOverview( $settings, $conflicts );
+		$delivery_confirmed = $this->deliveryConfirmedWorking();
 
-		if ( $conflicts['confirmed_count'] > 0 ) {
-			echo '<div id="pdev-image-optimizer-conflict-details" class="pdev-image-optimizer-alert is-warning"><span class="dashicons dashicons-warning"></span><div><strong>' . esc_html__( 'Delivery conflict detected', 'pdev-image-optimizer' ) . '</strong><p>' . esc_html__(
-				'Competing WebP or AVIF rewrite rules were detected. Image conversion remains available, but PDEV Apache rules are disabled until the conflicting rules are removed.',
+		$this->renderSettingsOverview( $settings, $conflicts, $delivery_confirmed );
+
+		if ( $conflicts['confirmed_count'] > 0 && ! $delivery_confirmed ) {
+			echo '<div id="pdev-image-optimizer-conflict-details" class="pdev-image-optimizer-alert is-warning"><span class="dashicons dashicons-warning"></span><div><strong>' . esc_html__( 'Competing delivery rules found', 'pdev-image-optimizer' ) . '</strong><p>' . esc_html__(
+				'PDEV Image Optimizer delivery rules are active, but another plugin also left WebP or AVIF rewrite rules in a server configuration file, and those rules may take precedence. Remove the ones listed below (or turn delivery off in that plugin if it is still installed), then run the live delivery test to confirm visitors receive the optimized images.',
 				'pdev-image-optimizer'
 			) . '</p>';
+			$this->renderDeliveryTestResult();
 			$this->renderConflictItems( $conflicts['confirmed'] );
 			echo '</div></div>';
+		} elseif ( $conflicts['confirmed_count'] > 0 ) {
+			$test         = ( new DeliveryTest() )->current();
+			$tested_label = null !== $test ? $this->formatTestedAt( $test['tested_at_utc'] ) : '';
+			echo '<div id="pdev-image-optimizer-conflict-details" class="pdev-image-optimizer-alert is-success"><span class="dashicons dashicons-yes-alt"></span><div><strong>' . esc_html__( 'Competing rule found — delivery still works', 'pdev-image-optimizer' ) . '</strong><p>' . esc_html(
+				sprintf(
+					/* translators: %s: local date and time of the last delivery test. */
+					__( 'Another plugin left a WebP or AVIF rewrite rule in a server configuration file, but the live delivery test on %s confirmed that visitors receive PDEV Image Optimizer’s optimized images. Removing the competing rule is optional cleanup.', 'pdev-image-optimizer' ),
+					$tested_label
+				)
+			) . '</p><details class="pdev-image-optimizer-conflict-toggle"><summary>' . esc_html__( 'Show which rule to remove', 'pdev-image-optimizer' ) . '</summary>';
+			$this->renderConflictItems( $conflicts['confirmed'] );
+			echo '</details></div></div>';
 		}
 
 		if ( $conflicts['potential_count'] > 0 ) {
@@ -396,8 +421,9 @@ final class Page {
 
 	/** @param array<string,mixed> $settings
 	 * @param array<string,mixed> $conflicts
+	 * @param bool $delivery_confirmed Whether the last live delivery test for the current settings passed.
 	 */
-	private function renderSettingsOverview( array $settings, array $conflicts ): void {
+	private function renderSettingsOverview( array $settings, array $conflicts, bool $delivery_confirmed = false ): void {
 		$capabilities     = $this->converter->capabilities();
 		$selected_format  = (string) $settings['output_format'];
 		$selected_label   = strtoupper( $selected_format );
@@ -452,16 +478,6 @@ final class Page {
 		try {
 			$delivery_code = $rules->statusCode();
 			switch ( $delivery_code ) {
-				case 'conflict':
-					$delivery_text    = __( 'Competing WebP or AVIF delivery rules were detected. Review the conflict details below, remove the listed rules or disable delivery in the conflicting plugin, then click Save settings so PDEV Image Optimizer can create its own rules.', 'pdev-image-optimizer' );
-					$delivery_actions = array(
-						array(
-							'type'  => 'link',
-							'label' => __( 'Review conflicts', 'pdev-image-optimizer' ),
-							'url'   => '#pdev-image-optimizer-conflict-details',
-						),
-					);
-					break;
 				case 'nginx':
 					$delivery_type    = 'warning';
 					$delivery_text    = __( 'Nginx requires manual configuration. Open System status, copy the generated blocks into the appropriate http and server contexts, reload Nginx, then run the delivery test.', 'pdev-image-optimizer' );
@@ -513,8 +529,15 @@ final class Page {
 				);
 		}
 
+		// A confirmed competing rewrite rule stops being a warning once the live
+		// delivery test proves visitors still receive the optimized images; a
+		// potential plugin overlap is not cleared that way.
+		$conflict_verified = $delivery_confirmed && $conflicts['confirmed_count'] > 0 && empty( $conflicts['potential_count'] );
+
 		$core_ready  = $wordpress_ready && $php_ready && $sources_ready && $uploads_ready && $temporary_ready && $encoder_ready;
-		$has_warning = 'ready' !== $delivery_type || ! empty( $conflicts['confirmed_count'] ) || ! empty( $conflicts['potential_count'] );
+		$has_warning = 'ready' !== $delivery_type
+			|| ( ! empty( $conflicts['confirmed_count'] ) && ! $delivery_confirmed )
+			|| ! empty( $conflicts['potential_count'] );
 
 		if ( ! $core_ready ) {
 			$summary_type  = 'error';
@@ -529,6 +552,10 @@ final class Page {
 				$selected_label,
 				implode( ' / ', $selected_drivers )
 			);
+		} elseif ( $conflict_verified ) {
+			$summary_type  = 'warning';
+			$summary_title = __( 'Images are converted and served', 'pdev-image-optimizer' );
+			$summary_text  = __( 'A competing WebP or AVIF rewrite rule from another plugin was found, but the live delivery test confirms visitors receive PDEV Image Optimizer’s optimized images. Removing the competing rule under Conflicts is optional.', 'pdev-image-optimizer' );
 		} else {
 			$summary_type  = 'ready';
 			$summary_title = __( 'Ready to optimize images', 'pdev-image-optimizer' );
@@ -543,10 +570,7 @@ final class Page {
 		echo '<section class="pdev-image-optimizer-overview is-' . esc_attr( $summary_type ) . '" aria-labelledby="pdev-image-optimizer-overview-title">';
 		echo '<div class="pdev-image-optimizer-overview-summary"><span class="pdev-image-optimizer-overview-summary-icon dashicons ' . esc_attr(
 			'ready' === $summary_type ? 'dashicons-yes-alt' : ( 'warning' === $summary_type ? 'dashicons-warning' : 'dashicons-dismiss' )
-		) . '" aria-hidden="true"></span><div><h3 id="pdev-image-optimizer-overview-title">' . esc_html__( 'Overview', 'pdev-image-optimizer' ) . '</h3><strong>' . esc_html( $summary_title ) . '</strong><p>' . esc_html( $summary_text ) . '</p></div><a class="button button-secondary" href="' . esc_url( $status_url ) . '">' . esc_html__(
-			'View detailed status',
-			'pdev-image-optimizer'
-		) . '</a></div>';
+		) . '" aria-hidden="true"></span><div><h3 id="pdev-image-optimizer-overview-title">' . esc_html__( 'Overview', 'pdev-image-optimizer' ) . '</h3><strong>' . esc_html( $summary_title ) . '</strong><p>' . esc_html( $summary_text ) . '</p></div></div>';
 		echo '<div class="pdev-image-optimizer-overview-grid">';
 		echo '<div class="pdev-image-optimizer-overview-panel"><h4>' . esc_html__( 'Image format support', 'pdev-image-optimizer' ) . '</h4><p>' . esc_html__( 'A working encoder test is performed, not just an extension check.', 'pdev-image-optimizer' ) . '</p><div class="pdev-image-optimizer-capability-list" role="list">';
 		$this->renderEncoderCapability( 'Imagick', extension_loaded( 'imagick' ) && class_exists( '\Imagick' ), $capabilities['Imagick'] ?? array(), $selected_format, $encoder_ready );
@@ -663,17 +687,35 @@ final class Page {
 			);
 		$this->renderRequirement( __( 'Temporary directory', 'pdev-image-optimizer' ), $temporary_text, $temporary_ready ? 'ready' : 'error' );
 		$this->renderRequirement( __( 'Image delivery', 'pdev-image-optimizer' ), $delivery_text, $delivery_type, $delivery_actions );
-		$conflict_type  = ! empty( $conflicts['confirmed_count'] ) ? 'error' : ( ! empty( $conflicts['potential_count'] ) ? 'warning' : 'ready' );
 		$conflict_count = (int) $conflicts['confirmed_count'] + (int) $conflicts['potential_count'];
-		if ( 'ready' === $conflict_type ) {
+		$conflict_type  = ( 0 === $conflict_count || $conflict_verified ) ? 'ready' : 'warning';
+		if ( 0 === $conflict_count ) {
 			$conflict_text    = __( 'No conflicting image delivery rules or optimization plugins were detected.', 'pdev-image-optimizer' );
 			$conflict_actions = array();
+		} elseif ( $conflict_verified ) {
+			$conflict_text = sprintf(
+			/* translators: %d: number of competing rewrite rules found. */
+				_n(
+					'PDEV Image Optimizer delivery is confirmed working despite %d competing rewrite rule. Removing it is optional cleanup — see the note above.',
+					'PDEV Image Optimizer delivery is confirmed working despite %d competing rewrite rules. Removing them is optional cleanup — see the note above.',
+					$conflict_count,
+					'pdev-image-optimizer'
+				),
+				$conflict_count
+			);
+			$conflict_actions = array(
+				array(
+					'type'  => 'link',
+					'label' => __( 'Review competing rules', 'pdev-image-optimizer' ),
+					'url'   => '#pdev-image-optimizer-conflict-details',
+				),
+			);
 		} elseif ( ! empty( $conflicts['confirmed_count'] ) ) {
 			$conflict_text = sprintf(
 			/* translators: %d: number of detected conflicts. */
 				_n(
-					'%d competing delivery rule was detected. Remove the listed rule or disable WebP, AVIF, CDN, offload, HTML replacement, or rewrite delivery in the conflicting plugin, then click Save settings.',
-					'%d competing delivery rules were detected. Remove the listed rules or disable WebP, AVIF, CDN, offload, HTML replacement, or rewrite delivery in the conflicting plugins, then click Save settings.',
+					'%d competing delivery rule was found alongside the PDEV rules. PDEV delivery still works; remove that rule, or turn off WebP, AVIF, CDN, offload, HTML replacement, or rewrite delivery in the plugin that created it, then run the live delivery test.',
+					'%d competing delivery rules were found alongside the PDEV rules. PDEV delivery still works; remove those rules, or turn off WebP, AVIF, CDN, offload, HTML replacement, or rewrite delivery in the plugins that created them, then run the live delivery test.',
 					$conflict_count,
 					'pdev-image-optimizer'
 				),
@@ -685,6 +727,7 @@ final class Page {
 					'label' => __( 'Review conflicts', 'pdev-image-optimizer' ),
 					'url'   => '#pdev-image-optimizer-conflict-details',
 				),
+				$this->deliveryTestAction(),
 			);
 		} else {
 			$conflict_text = sprintf(
@@ -815,6 +858,68 @@ final class Page {
 			'label' => __( 'Go to Save settings', 'pdev-image-optimizer' ),
 			'url'   => '#pdev-image-optimizer-save-settings',
 		);
+	}
+
+	/**
+	 * Whether the Apache upload rules are installed and the most recent live
+	 * delivery test for the current settings succeeded. When visitors verifiably
+	 * receive the optimized images, a leftover rewrite rule from another plugin
+	 * is optional cleanup rather than a blocking warning.
+	 */
+	private function deliveryConfirmedWorking(): bool {
+		try {
+			if ( 'apache_rules_active' !== ( new ApacheRules() )->statusCode() ) {
+				return false;
+			}
+		} catch ( \Throwable $exception ) {
+			ErrorLog::recordThrowable( $exception, 'delivery_status_check_failed' );
+			return false;
+		}
+
+		$test = ( new DeliveryTest() )->current();
+
+		return null !== $test && ! empty( $test['success'] );
+	}
+
+	private function formatTestedAt( string $tested_at_utc ): string {
+		$timestamp = strtotime( $tested_at_utc );
+
+		return false !== $timestamp
+			? wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $timestamp )
+			: $tested_at_utc;
+	}
+
+	/**
+	 * A one-line pass/fail summary of the most recent delivery test, shown next
+	 * to the "Test image delivery" button so the reader sees the outcome where
+	 * they clicked instead of scrolling to the Image delivery row.
+	 */
+	private function renderDeliveryTestResult(): void {
+		$test = ( new DeliveryTest() )->current();
+		if ( null === $test ) {
+			return;
+		}
+
+		$tested_label = $this->formatTestedAt( $test['tested_at_utc'] );
+		if ( ! empty( $test['success'] ) ) {
+			echo '<p class="pdev-image-optimizer-delivery-result is-ready"><span class="dashicons dashicons-yes-alt" aria-hidden="true"></span>' . esc_html(
+				sprintf(
+					/* translators: %s: local date and time of the last delivery test. */
+					__( 'Live delivery test passed on %s — visitors receive the optimized images.', 'pdev-image-optimizer' ),
+					$tested_label
+				)
+			) . '</p>';
+			return;
+		}
+
+		echo '<p class="pdev-image-optimizer-delivery-result is-error"><span class="dashicons dashicons-warning" aria-hidden="true"></span>' . esc_html(
+			sprintf(
+				/* translators: 1: local date and time of the last delivery test, 2: failure message. */
+				__( 'Live delivery test failed on %1$s: %2$s', 'pdev-image-optimizer' ),
+				$tested_label,
+				$test['message']
+			)
+		) . '</p>';
 	}
 
 	/** @param array<string,mixed> $settings */
@@ -1329,7 +1434,19 @@ final class Page {
 	private function renderConflictItems( array $items ): void {
 		echo '<ul class="pdev-image-optimizer-conflicts">';
 		foreach ( $items as $item ) {
-			echo '<li><strong>' . esc_html( $item['name'] ?? '' ) . '</strong> &mdash; ' . esc_html( $item['reason'] ?? '' ) . ' <span>(' . esc_html( $item['source'] ?? '' ) . ')</span></li>';
+			echo '<li><strong>' . esc_html( $item['name'] ?? '' ) . '</strong> &mdash; ' . esc_html( $item['reason'] ?? '' );
+
+			$marker = isset( $item['marker'] ) ? (string) $item['marker'] : '';
+			if ( 'stale' === ( $item['state'] ?? '' ) && '' !== $marker ) {
+				printf(
+					' %s <code>%s</code> &hellip; <code>%s</code>',
+					esc_html__( 'Remove the block:', 'pdev-image-optimizer' ),
+					esc_html( $marker ),
+					esc_html( str_replace( '# BEGIN ', '# END ', $marker ) )
+				);
+			}
+
+			echo ' <span>(' . esc_html( $item['source'] ?? '' ) . ')</span></li>';
 		}
 		echo '</ul>';
 	}

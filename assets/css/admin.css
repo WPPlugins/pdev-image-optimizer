@@ -667,6 +667,58 @@
 	color: #364d63;
 }
 
+.pdev-image-optimizer-alert.is-success {
+	border-color: #00a32a;
+	background: #edfaef;
+	color: #1d4d29;
+}
+
+.pdev-image-optimizer-alert.is-success > .dashicons {
+	color: #00a32a;
+}
+
+.pdev-image-optimizer-conflict-toggle {
+	margin-top: 8px;
+}
+
+.pdev-image-optimizer-conflict-toggle > summary {
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.pdev-image-optimizer-conflict-toggle > summary:focus-visible {
+	outline: 2px solid #2271b1;
+	outline-offset: 2px;
+}
+
+.pdev-image-optimizer-delivery-result {
+	display: flex;
+	gap: 6px;
+	align-items: flex-start;
+	margin-top: 8px;
+	font-weight: 600;
+}
+
+.pdev-image-optimizer-delivery-result.is-ready {
+	color: #1d4d29;
+}
+
+.pdev-image-optimizer-delivery-result.is-error {
+	color: #8a1f11;
+}
+
+.pdev-image-optimizer-delivery-result > .dashicons {
+	flex: 0 0 auto;
+}
+
+.pdev-image-optimizer-delivery-result.is-ready > .dashicons {
+	color: #00a32a;
+}
+
+.pdev-image-optimizer-delivery-result.is-error > .dashicons {
+	color: #d63638;
+}
+
 .pdev-image-optimizer-settings-reoptimization {
 	flex-wrap: wrap;
 	align-items: center;

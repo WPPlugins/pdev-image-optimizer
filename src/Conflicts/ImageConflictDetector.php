@@ -9,6 +9,29 @@ final class ImageConflictDetector {
 	/** @var array<string,mixed>|null */
 	private static ?array $cached = null;
 
+	/**
+	 * Rewrite-block markers mapped to the plugin file(s) that write them, so a
+	 * detected block can be reported as an active competitor or as leftover rules
+	 * from a plugin that is no longer installed.
+	 *
+	 * @var array<string,string[]>
+	 */
+	private const MARKER_PLUGINS = array(
+		'# BEGIN Converter for Media'  => array( 'webp-converter-for-media/webp-converter-for-media.php' ),
+		'# BEGIN WebP Converter'       => array( 'webp-converter-for-media/webp-converter-for-media.php' ),
+		'# BEGIN WebP Express'         => array( 'webp-express/webp-express.php' ),
+		'# BEGIN EWWWIO'               => array(
+			'ewww-image-optimizer/ewww-image-optimizer.php',
+			'ewww-image-optimizer-cloud/ewww-image-optimizer-cloud.php',
+		),
+		'# BEGIN EWWW Image Optimizer' => array(
+			'ewww-image-optimizer/ewww-image-optimizer.php',
+			'ewww-image-optimizer-cloud/ewww-image-optimizer-cloud.php',
+		),
+		'# BEGIN ShortPixel'           => array( 'shortpixel-image-optimiser/wp-shortpixel.php' ),
+		'# BEGIN Imagify'              => array( 'imagify/imagify.php' ),
+	);
+
 	/** @return array{confirmed_count:int,potential_count:int,confirmed:array<int,array<string,string>>,potential:array<int,array<string,string>>} */
 	public function detect( bool $refresh = false ): array {
 		if ( ! $refresh && null !== self::$cached ) {
@@ -63,11 +86,17 @@ final class ImageConflictDetector {
 					continue;
 				}
 
+				$active = $this->isAnyPluginActive( self::MARKER_PLUGINS[ $marker ] ?? array() );
+
 				$conflicts[] = array(
 					'type'   => 'rewrite_rules',
 					'name'   => $name,
 					'source' => $source,
-					'reason' => 'Competing WebP or AVIF delivery rules were found.',
+					'marker' => $marker,
+					'state'  => $active ? 'active' : 'stale',
+					'reason' => $active
+						? 'The plugin that owns these rules is still active and they may take precedence over PDEV delivery. Turn its WebP or AVIF delivery off, or use it instead of PDEV.'
+						: 'Rules left behind by a plugin that is no longer active. They may take precedence over PDEV delivery until the block is removed.',
 				);
 				$matched     = true;
 				break;
@@ -78,7 +107,9 @@ final class ImageConflictDetector {
 					'type'   => 'rewrite_rules',
 					'name'   => 'Custom WebP or AVIF rewrite rules',
 					'source' => $source,
-					'reason' => 'Rewrite rules negotiate a modern image format outside the PDEV block.',
+					'marker' => '',
+					'state'  => 'active',
+					'reason' => 'Rewrite rules outside the PDEV block negotiate a modern image format and may take precedence over PDEV delivery.',
 				);
 			}
 		}
@@ -127,6 +158,21 @@ final class ImageConflictDetector {
 		);
 
 		return $candidates;
+	}
+
+	/** @param string[] $plugins */
+	private function isAnyPluginActive( array $plugins ): bool {
+		if ( ! function_exists( 'is_plugin_active' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		}
+
+		foreach ( $plugins as $plugin ) {
+			if ( is_plugin_active( $plugin ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/** @return array<string,string> */

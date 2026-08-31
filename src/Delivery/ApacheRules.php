@@ -3,7 +3,6 @@
 namespace PDEV\ImageOptimizer\Delivery;
 
 use PDEV\ImageOptimizer\Cloudflare\CloudflareConfig;
-use PDEV\ImageOptimizer\Conflicts\ImageConflictDetector;
 use PDEV\ImageOptimizer\Filesystem;
 use PDEV\ImageOptimizer\Settings;
 
@@ -12,7 +11,7 @@ final class ApacheRules {
 	private const MARKER = 'PDEV Image Optimizer';
 
 	public function sync(): bool {
-		if ( ( new ImageConflictDetector() )->hasConfirmedConflict() || $this->isNginx() ) {
+		if ( $this->isNginx() ) {
 			$this->remove();
 			return false;
 		}
@@ -78,7 +77,6 @@ final class ApacheRules {
 
 	public function status( ?string $code = null ): string {
 		return match ( $code ?? $this->statusCode() ) {
-			'conflict'            => __( 'Conflict: competing image delivery rules detected', 'pdev-image-optimizer' ),
 			'nginx'               => __( 'Nginx configuration required', 'pdev-image-optimizer' ),
 			'apache_rules_missing' => __( 'Apache rules are not active', 'pdev-image-optimizer' ),
 			'theme_rules_missing' => __( 'Upload rules active; theme rules missing', 'pdev-image-optimizer' ),
@@ -87,10 +85,6 @@ final class ApacheRules {
 	}
 
 	public function statusCode(): string {
-		if ( ( new ImageConflictDetector() )->hasConfirmedConflict() ) {
-			return 'conflict';
-		}
-
 		if ( $this->isNginx() ) {
 			return 'nginx';
 		}

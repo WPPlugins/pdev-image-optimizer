@@ -6,7 +6,15 @@ use PDEV\ImageOptimizer\Settings;
 
 final class OptimizationJob {
 
-	private const LOCK_TTL_SECONDS = 90;
+	/*
+	 * A held lock is treated as stale after this many seconds without a refresh.
+	 * The running batch calls refreshLock() before every attachment, so a live
+	 * request keeps it fresh; a request the web server killed mid-batch (common
+	 * on LiteSpeed when the browser tab is closed or reloaded) stops refreshing
+	 * and the lock is reclaimable within this window instead of blocking every
+	 * retry for a minute and a half.
+	 */
+	private const LOCK_TTL_SECONDS = 45;
 
 	/** @return array<string,mixed> */
 	public function start( int $total, int $max_attachment_id ): array {
@@ -17,6 +25,8 @@ final class OptimizationJob {
 			'max_attachment_id' => max( 0, $max_attachment_id ),
 			'cursor_id'         => 0,
 			'scanned'           => 0,
+			'attempt_id'        => 0,
+			'attempt_count'     => 0,
 			'theme_offset'      => 0,
 			'batch_limit'       => 1,
 			'cooldown_ms'       => 1000,
@@ -89,6 +99,16 @@ final class OptimizationJob {
 		}
 	}
 
+	public function refreshLock( string $token ): void {
+		$current = get_option( Settings::OPTIMIZATION_LOCK_OPTION, array() );
+		if ( ! is_array( $current ) || ! hash_equals( $token, (string) ( $current['token'] ?? '' ) ) ) {
+			return;
+		}
+
+		$current['created_at'] = time();
+		update_option( Settings::OPTIMIZATION_LOCK_OPTION, $current, false );
+	}
+
 	/** @param array<string,mixed> $state
 	 *  @return array<string,mixed>
 	 */
@@ -100,6 +120,8 @@ final class OptimizationJob {
 			'max_attachment_id' => absint( $state['max_attachment_id'] ?? 0 ),
 			'cursor_id'         => absint( $state['cursor_id'] ?? 0 ),
 			'scanned'           => absint( $state['scanned'] ?? 0 ),
+			'attempt_id'        => absint( $state['attempt_id'] ?? 0 ),
+			'attempt_count'     => max( 0, min( 9, absint( $state['attempt_count'] ?? 0 ) ) ),
 			'theme_offset'      => absint( $state['theme_offset'] ?? 0 ),
 			'batch_limit'       => max( 1, min( 2, absint( $state['batch_limit'] ?? 1 ) ) ),
 			'cooldown_ms'       => max( 500, min( 3000, absint( $state['cooldown_ms'] ?? 1000 ) ) ),

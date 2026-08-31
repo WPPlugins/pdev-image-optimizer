@@ -64,23 +64,27 @@ final class SidecarRegistry {
 			throw new \InvalidArgumentException( 'Invalid PDEV generated-sidecar registry record.' );
 		}
 
-		$result = $wpdb->replace(
-			self::table(),
-			array(
-				'output_hash'    => hash( 'sha256', $output ),
-				'output_path'    => $output,
-				'source_hash'    => hash( 'sha256', $source ),
-				'source_path'    => $source,
-				'format'         => $parsed['format'],
-				'scope'          => $scope,
-				'attachment_id'  => 'attachment' === $scope ? $attachment_id : null,
-				'created_at_utc' => gmdate( 'Y-m-d H:i:s' ),
-			),
-			array( '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%s' )
+		$row     = array(
+			'output_hash'    => hash( 'sha256', $output ),
+			'output_path'    => $output,
+			'source_hash'    => hash( 'sha256', $source ),
+			'source_path'    => $source,
+			'format'         => $parsed['format'],
+			'scope'          => $scope,
+			'attachment_id'  => 'attachment' === $scope ? $attachment_id : null,
+			'created_at_utc' => gmdate( 'Y-m-d H:i:s' ),
 		);
+		$formats = array( '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%s' );
 
-		if ( false === $result ) {
-			throw new \RuntimeException( esc_html__( 'PDEV could not register the generated optimized file.', 'pdev-image-optimizer' ) );
+		if ( false === $wpdb->replace( self::table(), $row, $formats ) ) {
+			// The ownership table can be missing after a database migration or a
+			// restore that did not carry custom tables. Recreate it once and retry
+			// before giving up.
+			self::install();
+
+			if ( false === $wpdb->replace( self::table(), $row, $formats ) ) {
+				throw new \RuntimeException( esc_html__( 'PDEV could not register the generated optimized file.', 'pdev-image-optimizer' ) );
+			}
 		}
 	}
 

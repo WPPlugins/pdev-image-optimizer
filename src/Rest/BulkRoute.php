@@ -22,6 +22,19 @@ final class BulkRoute {
 	private const HIGH_MEMORY_BYTES    = 201326592; // 192 MB.
 	private const SCAN_SIZE            = 50;
 
+	/*
+	 * How many times one attachment may be started before it is skipped as a
+	 * crash risk. A batch records the attachment it is about to convert before
+	 * the encode runs; if a later batch finds that mark still set for the same
+	 * id, the previous request died mid-encode (an AVIF encode via libheif can
+	 * outrun this server's memory or time ceiling and take the PHP worker with
+	 * it, before convertAttachment() can report a normal failure). Retrying only
+	 * reproduces the crash and strands the job lock, so the attachment is failed
+	 * and the batch moves on. Adjustable through
+	 * pdev_image_optimizer_max_attachment_attempts.
+	 */
+	private const DEFAULT_MAX_ATTACHMENT_ATTEMPTS = 1;
+
 	private Converter $converter;
 	private ThemeImages $theme_images;
 	private FailureStore $failures;
@@ -96,14 +109,18 @@ final class BulkRoute {
 			);
 		}
 
+		// Finish the batch even if the browser navigates away mid-request, so the
+		// lock is released cleanly instead of being stranded by a killed worker.
+		ignore_user_abort( true );
+
 		try {
-			return $this->runConversionBatch( $request );
+			return $this->runConversionBatch( $request, $lock );
 		} finally {
 			$this->job->releaseLock( $lock );
 		}
 	}
 
-	private function runConversionBatch( WP_REST_Request $request ): WP_REST_Response {
+	private function runConversionBatch( WP_REST_Request $request, string $lock ): WP_REST_Response {
 		$new_run = rest_sanitize_boolean( $request->get_param( 'new_run' ) );
 		$state   = $this->job->current();
 
@@ -117,10 +134,12 @@ final class BulkRoute {
 
 		$batch_started = microtime( true );
 		$base_scanned  = (int) $state['scanned'];
+		$max_attempts  = $this->maxAttachmentAttempts();
+		$batch_limit   = $this->singleImageBatches() ? 1 : (int) $state['batch_limit'];
 		$batch         = $this->pendingBatch(
 			(int) $state['cursor_id'],
 			(int) $state['max_attachment_id'],
-			(int) $state['batch_limit']
+			$batch_limit
 		);
 		$result        = array(
 			'attachments'           => 0,
@@ -136,6 +155,7 @@ final class BulkRoute {
 		$processed_ids = array();
 
 		foreach ( $batch['ids'] as $attachment_id ) {
+			$attachment_id = (int) $attachment_id;
 			if (
 				array() !== $processed_ids
 				&& microtime( true ) - $batch_started >= self::TARGET_BATCH_SECONDS
@@ -143,7 +163,45 @@ final class BulkRoute {
 				break;
 			}
 
-			$conversion = $this->converter->convertAttachment( (int) $attachment_id, true );
+			$checkpoint = $batch['checkpoints'][ $attachment_id ];
+
+			if ( $this->attachmentCrashedBefore( $state, $attachment_id, $max_attempts ) ) {
+				$file    = get_attached_file( $attachment_id );
+				$name    = $file ? wp_basename( $file ) : get_the_title( $attachment_id );
+				$message = __( 'PDEV skipped this image because converting it stopped the optimization process before it finished. The image is most likely too large to encode within this server’s memory or time limit. Try “Retry failed images”, lower the pixel ceiling with the pdev_image_optimizer_max_pixels filter, or set the output format to WebP.', 'pdev-image-optimizer' );
+
+				++$result['attachments'];
+				++$result['failed_attachments'];
+				$result['errors'][] = $name . ': ' . $message;
+				$result['items'][]  = array(
+					'type'      => 'attachment',
+					'id'        => $attachment_id,
+					'name'      => $name,
+					'optimized' => false,
+					'converted' => 0,
+					'skipped'   => 0,
+					'errors'    => array( $message ),
+				);
+				delete_post_meta( $attachment_id, Settings::ATTACHMENT_SIGNATURE_META );
+
+				$processed_ids[]        = $attachment_id;
+				$state['cursor_id']     = $checkpoint['cursor_id'];
+				$state['scanned']       = $base_scanned + $checkpoint['scanned'];
+				$state['attempt_id']    = 0;
+				$state['attempt_count'] = 0;
+				$this->job->save( $state );
+				continue;
+			}
+
+			// Record the attachment as being attempted before the encode runs so
+			// a request the web server kills mid-conversion leaves a marker the
+			// next batch can see and skip instead of looping on the same file.
+			$state['attempt_count'] = (int) $state['attempt_id'] === $attachment_id ? (int) $state['attempt_count'] + 1 : 1;
+			$state['attempt_id']    = $attachment_id;
+			$this->job->save( $state );
+
+			$this->job->refreshLock( $lock );
+			$conversion = $this->converter->convertAttachment( $attachment_id, true );
 			++$result['attachments'];
 			$result['converted'] += $conversion['converted'];
 			$result['skipped']   += $conversion['skipped'];
@@ -153,21 +211,22 @@ final class BulkRoute {
 			$optimized = $conversion['files'] > 0 && array() === $conversion['errors'];
 			++$result[ $optimized ? 'optimized_attachments' : 'failed_attachments' ];
 
-			$file              = get_attached_file( (int) $attachment_id );
+			$file              = get_attached_file( $attachment_id );
 			$result['items'][] = array(
 				'type'      => 'attachment',
-				'id'        => (int) $attachment_id,
-				'name'      => $file ? wp_basename( $file ) : get_the_title( (int) $attachment_id ),
+				'id'        => $attachment_id,
+				'name'      => $file ? wp_basename( $file ) : get_the_title( $attachment_id ),
 				'optimized' => $optimized,
 				'converted' => $conversion['converted'],
 				'skipped'   => $conversion['skipped'],
 				'errors'    => $conversion['errors'],
 			);
 
-			$processed_ids[]    = (int) $attachment_id;
-			$checkpoint         = $batch['checkpoints'][ $attachment_id ];
-			$state['cursor_id'] = $checkpoint['cursor_id'];
-			$state['scanned']   = $base_scanned + $checkpoint['scanned'];
+			$processed_ids[]        = $attachment_id;
+			$state['cursor_id']     = $checkpoint['cursor_id'];
+			$state['scanned']       = $base_scanned + $checkpoint['scanned'];
+			$state['attempt_id']    = 0;
+			$state['attempt_count'] = 0;
 			$this->job->save( $state );
 		}
 
@@ -516,6 +575,37 @@ final class BulkRoute {
 		);
 	}
 
+	/**
+	 * Upper bound on how many times one attachment may be started before it is
+	 * skipped as a crash risk.
+	 */
+	private function maxAttachmentAttempts(): int {
+		return max(
+			1,
+			(int) apply_filters( 'pdev_image_optimizer_max_attachment_attempts', self::DEFAULT_MAX_ATTACHMENT_ATTEMPTS )
+		);
+	}
+
+	/**
+	 * Whether the attachment about to be processed already started (and never
+	 * finished) in an earlier batch enough times to be treated as a file that
+	 * crashes the worker rather than one that merely fails.
+	 *
+	 * @param array<string,mixed> $state
+	 */
+	private function attachmentCrashedBefore( array $state, int $attachment_id, int $max_attempts ): bool {
+		return (int) ( $state['attempt_id'] ?? 0 ) === $attachment_id
+			&& (int) ( $state['attempt_count'] ?? 0 ) >= $max_attempts;
+	}
+
+	/**
+	 * AVIF encoding is far slower and heavier than WebP and cannot be safely
+	 * interrupted, so only ever attempt one image per request for it.
+	 */
+	private function singleImageBatches(): bool {
+		return 'avif' === Settings::get()['output_format'];
+	}
+
 	/** @param array<string,mixed> $state
 	 *  @return array<string,mixed>
 	 */
@@ -529,7 +619,7 @@ final class BulkRoute {
 			$state['fast_batches'] = 0;
 		} elseif ( $duration_ms <= 2500 ) {
 			$state['fast_batches'] = min( 3, (int) $state['fast_batches'] + 1 );
-			if ( 3 <= $state['fast_batches'] ) {
+			if ( 3 <= $state['fast_batches'] && ! $this->singleImageBatches() ) {
 				$state['batch_limit'] = 2;
 			}
 			$state['cooldown_ms'] = 2 === (int) $state['batch_limit'] ? 750 : 1000;

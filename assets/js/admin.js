@@ -135,6 +135,7 @@
 		let activeJob = false;
 		let cooldownMs = 1000;
 		let transientFailures = 0;
+		let lockRetries = 0;
 		let running = false;
 
 		const wait = (milliseconds) =>
@@ -338,6 +339,7 @@
 				});
 				activeJob = !result.done;
 				transientFailures = 0;
+				lockRetries = 0;
 				cooldownMs = Number(result.job?.cooldown_ms || result.performance?.cooldown_ms || 1000);
 				total = result.total;
 				themeTotal = result.theme.total;
@@ -394,10 +396,33 @@
 				await runBatch();
 			} catch (error) {
 				const status = Number(error?.status || 0);
-				if ([409, 429, 502, 503, 504].includes(status) && transientFailures < 3) {
+				const jobRunning = activeJob || running;
+
+				// HTTP 409 means another batch still holds the optimization lock.
+				// That lock always clears within its server-side TTL (about 90 s),
+				// so keep polling on a fixed interval well past that before giving
+				// up, instead of counting it against the short 5xx retry budget.
+				if (status === 409 && lockRetries < 15) {
+					lockRetries += 1;
+					appendLog(
+						`Another optimization batch is still finishing (HTTP 409). Waiting 8 s (attempt ${lockRetries} of 15).`,
+						'scan'
+					);
+					summary.textContent = 'Waiting for the current optimization batch to finish…';
+					await wait(8000);
+					await runBatch();
+					return;
+				}
+
+				// 5xx / 429, or a dropped connection (status 0) while a batch is
+				// still running server-side, are transient: back off and retry.
+				const transient =
+					[429, 502, 503, 504].includes(status) || (status === 0 && jobRunning);
+				if (transient && transientFailures < 3) {
 					transientFailures += 1;
 					const backoff = Math.min(15000, 3000 * 2 ** (transientFailures - 1));
-					appendLog(`Server is temporarily busy (HTTP ${status}). Retrying in ${backoff / 1000} s.`, 'scan');
+					const label = status === 0 ? 'connection interrupted' : `HTTP ${status}`;
+					appendLog(`Server is temporarily busy (${label}). Retrying in ${backoff / 1000} s.`, 'scan');
 					summary.textContent = `The server is resting before retry ${transientFailures} of 3.`;
 					await wait(backoff);
 					await runBatch();
@@ -427,6 +452,7 @@
 			running = true;
 			newRun = forceNewRun || !activeJob;
 			transientFailures = 0;
+			lockRetries = 0;
 			if (newRun) {
 				resetErrors();
 				log.innerHTML = '';
