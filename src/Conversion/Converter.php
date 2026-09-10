@@ -5,7 +5,6 @@ namespace PDEV\ImageOptimizer\Conversion;
 use PDEV\ImageOptimizer\Filesystem;
 use PDEV\ImageOptimizer\Diagnostics\ErrorLog;
 use PDEV\ImageOptimizer\Settings;
-use PDEV\ImageOptimizer\Storage\SidecarRegistry;
 use PDEV\ImageOptimizer\Storage\StorageStats;
 use RuntimeException;
 use Throwable;
@@ -57,9 +56,6 @@ final class Converter {
 			++$result['files'];
 			try {
 				$converted = $this->convertFile( $path, $force );
-				if ( $converted ) {
-					$this->recordConvertedOutput( $path, 'attachment', $attachment_id );
-				}
 				++$result[ $converted ? 'converted' : 'skipped' ];
 				$measured_paths[] = $path;
 				if ( $converted ) {
@@ -97,15 +93,9 @@ final class Converter {
 			return false;
 		}
 
-		$output   = ( new SidecarPath() )->for( $source, $settings['output_format'] );
-		$registry = new SidecarRegistry();
-		if (
-			$filesystem->is_file( $output )
-			&& ! $registry->isOwnedOutput( $source, $output, $settings['output_format'] )
-			&& ! $this->isReclaimableSidecar( $output, $settings['output_format'] )
-		) {
-			throw new RuntimeException( esc_html__( 'A file with PDEV’s reserved optimized-image name already exists and was not created by PDEV. It was not replaced.', 'pdev-image-optimizer' ) );
-		}
+		// The `.pio.` infix is reserved for this plugin, so the canonical output
+		// path derived from a real source file is always ours to write.
+		$output = ( new SidecarPath() )->for( $source, $settings['output_format'] );
 
 		if ( ! $force && $filesystem->is_file( $output ) && $filesystem->mtime( $output ) >= $filesystem->mtime( $source ) ) {
 			return false;
@@ -178,40 +168,36 @@ final class Converter {
 		}
 	}
 
+	/**
+	 * Remove the optimized files generated from a source image WordPress is
+	 * deleting. Hooked on `wp_delete_file`, so it must return the path unchanged.
+	 *
+	 * A file is only removed when it sits inside a managed root and its name
+	 * matches the strict `<name>.<source-ext>.pio.<output-ext>` shape, so a user
+	 * file merely named `something.pio.webp` is never touched.
+	 */
 	public function deleteSidecars( string $path ): string {
+		$normalized = wp_normalize_path( (string) $path );
+		$extension  = strtolower( pathinfo( $normalized, PATHINFO_EXTENSION ) );
+		if ( ! in_array( $extension, array( 'jpg', 'jpeg', 'png', 'gif', 'webp' ), true ) ) {
+			return $path;
+		}
+
+		if ( ! ( new GeneratedFiles() )->contains( $normalized ) ) {
+			return $path;
+		}
+
 		$filesystem = Filesystem::instance();
-		$registry   = new SidecarRegistry();
 		$paths      = new SidecarPath();
 
-		foreach ( $registry->recordsForSource( $path ) as $record ) {
-			$output = (string) ( $record['output_path'] ?? '' );
-			$parsed = $paths->parse( $output );
-			if ( null === $parsed || wp_normalize_path( $path ) !== $parsed['source'] ) {
-				continue;
-			}
-
-			if ( $filesystem->is_file( $output ) ) {
+		foreach ( array( 'webp', 'avif' ) as $format ) {
+			$output = $paths->for( $normalized, $format );
+			if ( $paths->isGeneratedName( $output ) && $filesystem->is_file( $output ) ) {
 				wp_delete_file( $output );
-			}
-			if ( ! $filesystem->is_file( $output ) ) {
-				$registry->forgetOutput( $output );
 			}
 		}
 
 		return $path;
-	}
-
-	private function recordConvertedOutput( string $source, string $scope, ?int $attachment_id ): void {
-		$output = ( new SidecarPath() )->for( $source, Settings::get()['output_format'] );
-		try {
-			( new SidecarRegistry() )->record( $source, $output, $scope, $attachment_id );
-		} catch ( Throwable $exception ) {
-			$filesystem = Filesystem::instance();
-			if ( $filesystem->is_file( $output ) ) {
-				$filesystem->delete( $output );
-			}
-			throw $exception;
-		}
 	}
 
 	public function activeDriverName( string $format ): string {
@@ -269,21 +255,6 @@ final class Converter {
 		}
 
 		return array_merge( $match, $rest );
-	}
-
-	/**
-	 * Whether an unregistered file sitting at the canonical `.pio.<format>` path
-	 * can be treated as an earlier PDEV conversion the registry lost track of,
-	 * rather than a foreign file to protect.
-	 *
-	 * The `.pio.` infix is reserved for this plugin, so a file there that really
-	 * is an image of the expected format is almost certainly ours, orphaned from
-	 * the registry by a site move, database migration, or restore from backup.
-	 * Re-converting it re-establishes the registry record. Anything that is not
-	 * such an image keeps the hard refusal.
-	 */
-	private function isReclaimableSidecar( string $output, string $format ): bool {
-		return wp_get_image_mime( $output ) === 'image/' . $format;
 	}
 
 	private function isAnimatedGif( string $path ): bool {

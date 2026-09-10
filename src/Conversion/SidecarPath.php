@@ -27,6 +27,21 @@ final class SidecarPath {
 		);
 	}
 
+	/**
+	 * Whether a path is a file this plugin generates and may therefore delete.
+	 *
+	 * Deletion is gated on the full canonical shape `<name>.<source-ext>.pio.<output-ext>`
+	 * — a real supported source extension must sit before the reserved `.pio.`
+	 * infix. A user file that merely happens to be named `something.pio.webp`
+	 * (no source extension) is never recognised and never removed. This is the
+	 * sole authority for every delete path: cleanup, the wp_delete_file hook,
+	 * and uninstall. `parse()` is only for building paths and skipping files
+	 * from conversion, never for authorising a deletion.
+	 */
+	public function isGeneratedName( string $path ): bool {
+		return 1 === preg_match( '/\\.(jpe?g|png|gif|webp)\\.pio\\.(webp|avif)$/iD', $this->normalize( $path ) );
+	}
+
 	private function normalize( string $path ): string {
 		return str_replace( '\\', '/', $path );
 	}

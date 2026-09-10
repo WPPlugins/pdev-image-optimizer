@@ -2,25 +2,93 @@
 
 namespace PDEV\ImageOptimizer\Cleanup;
 
-use PDEV\ImageOptimizer\Conversion\AttachmentFiles;
+use PDEV\ImageOptimizer\Conversion\GeneratedFiles;
 use PDEV\ImageOptimizer\Conversion\SidecarPath;
 use PDEV\ImageOptimizer\Filesystem;
 use PDEV\ImageOptimizer\Settings;
-use PDEV\ImageOptimizer\Storage\SidecarRegistry;
 
+/**
+ * Previews and deletes the optimized files this plugin generated.
+ *
+ * There is no ownership index: a file is a cleanup candidate only when it lives
+ * under a managed root (uploads or the active theme) and its name matches the
+ * strict `<name>.<source-ext>.pio.<output-ext>` shape. The scan walks those
+ * roots once; deletion runs in small batches over the previewed list.
+ */
 final class CleanupService {
 
-	private SidecarRegistry $registry;
+	// ponytail: single-pass filesystem scan. Sites with a very large uploads
+	// tree walk every file in one request; chunk the walk across requests if
+	// that ever times out.
+	private const MAX_CANDIDATES = 20000;
+	private const DELETE_BATCH   = 100;
+
+	private GeneratedFiles $generated;
 	private CleanupJob $job;
 
-	public function __construct( ?SidecarRegistry $registry = null, ?CleanupJob $job = null ) {
-		$this->registry = $registry ?? new SidecarRegistry();
-		$this->job      = $job ?? new CleanupJob();
+	public function __construct( ?GeneratedFiles $generated = null, ?CleanupJob $job = null ) {
+		$this->generated = $generated ?? new GeneratedFiles();
+		$this->job       = $job ?? new CleanupJob();
 	}
 
 	/** @return array<string,mixed> */
 	public function startScan( string $mode = 'obsolete' ): array {
-		return $this->publicState( $this->job->start( $mode ) );
+		$state         = $this->job->start( $mode );
+		$active_format = Settings::get()['output_format'];
+		$filesystem    = Filesystem::instance();
+		$capped        = false;
+
+		foreach ( $this->generated->iterate() as $output ) {
+			$state['scanned'] = (int) $state['scanned'] + 1;
+
+			$reason = $this->candidateReason( $output, $active_format );
+			if ( null === $reason ) {
+				continue;
+			}
+			$state[ $reason ] = (int) $state[ $reason ] + 1;
+
+			// A current-format output is only a candidate in an "all" scan; in an
+			// "obsolete" scan it is counted for transparency but kept.
+			if ( 'current_format' === $reason && 'all' !== (string) $state['mode'] ) {
+				continue;
+			}
+
+			if ( count( $state['candidate_paths'] ) >= self::MAX_CANDIDATES ) {
+				$capped = true;
+				continue;
+			}
+
+			$state['candidate_paths'][] = $output;
+			$state['candidates']        = (int) $state['candidates'] + 1;
+			$state['bytes']             = (int) $state['bytes'] + max( 0, (int) $filesystem->size( $output ) );
+		}
+
+		if ( $capped ) {
+			$this->addError(
+				$state,
+				sprintf(
+					/* translators: %d: maximum number of files previewed per run. */
+					__( 'More than %d files match. Delete this batch, then scan again to preview the rest.', 'pdev-image-optimizer' ),
+					self::MAX_CANDIDATES
+				)
+			);
+		}
+
+		$state['phase'] = 'preview';
+		$state['done']  = true;
+		$this->job->save( $state );
+
+		return $this->publicState( $state );
+	}
+
+	/**
+	 * Kept for the polling client, which calls it while a scan reports it is not
+	 * done. The scan now completes in startScan(), so this only echoes state.
+	 *
+	 * @return array<string,mixed>
+	 */
+	public function scanBatch( string $run_id ): array {
+		return $this->publicState( $this->job->requireRun( $run_id ) );
 	}
 
 	/** @return array<string,mixed> */
@@ -34,59 +102,6 @@ final class CleanupService {
 	}
 
 	/** @return array<string,mixed> */
-	public function scanBatch( string $run_id ): array {
-		$state = $this->job->requireRun( $run_id );
-		if ( 'scanning' !== (string) ( $state['phase'] ?? '' ) ) {
-			return $this->publicState( $state );
-		}
-
-		$rows = $this->registry->recordsAfter( (int) $state['cursor'], 200 );
-		foreach ( $rows as $record ) {
-			$state['cursor']  = max( (int) $state['cursor'], (int) ( $record['id'] ?? 0 ) );
-			$state['scanned'] = (int) $state['scanned'] + 1;
-			$output           = (string) ( $record['output_path'] ?? '' );
-			$hash             = (string) ( $record['output_hash'] ?? '' );
-
-			if ( ! $this->isConsistentRecord( $record ) ) {
-				$this->addError( $state, __( 'An inconsistent generated-file registry record was retained.', 'pdev-image-optimizer' ) );
-				continue;
-			}
-
-			$filesystem = Filesystem::instance();
-			if ( ! $filesystem->is_file( $output ) ) {
-				$this->registry->forgetHash( $hash );
-				$state['skipped'] = (int) $state['skipped'] + 1;
-				continue;
-			}
-
-			$reason = $this->candidateReason( $record, Settings::get()['output_format'] );
-			if ( null === $reason ) {
-				continue;
-			}
-
-			$state[ $reason ] = (int) $state[ $reason ] + 1;
-
-			// A current output is a candidate only in an "all" scan; otherwise it is
-			// counted for transparency but kept.
-			if ( 'current_format' === $reason && 'all' !== (string) ( $state['mode'] ?? 'obsolete' ) ) {
-				continue;
-			}
-
-			$state['candidate_hashes'][] = $hash;
-			$state['candidates']         = (int) $state['candidates'] + 1;
-			$state['bytes']              = (int) $state['bytes'] + max( 0, (int) $filesystem->size( $output ) );
-		}
-
-		if ( count( $rows ) < 200 ) {
-			$state['phase'] = 'preview';
-			$state['done']  = true;
-		}
-		$this->job->save( $state );
-
-		return $this->publicState( $state );
-	}
-
-	/** @return array<string,mixed> */
 	public function deleteBatch( string $run_id ): array {
 		$state = $this->job->requireRun( $run_id );
 		if ( ! in_array( (string) ( $state['phase'] ?? '' ), array( 'preview', 'deleting' ), true ) ) {
@@ -94,114 +109,81 @@ final class CleanupService {
 		}
 
 		$state['phase'] = 'deleting';
-		$hashes         = is_array( $state['candidate_hashes'] ?? null ) ? $state['candidate_hashes'] : array();
-		$end            = min( count( $hashes ), (int) $state['delete_cursor'] + 100 );
+		$paths          = is_array( $state['candidate_paths'] ?? null ) ? array_values( $state['candidate_paths'] ) : array();
+		$active_format  = Settings::get()['output_format'];
 		$filesystem     = Filesystem::instance();
+		$sidecars       = new SidecarPath();
+		$end            = min( count( $paths ), (int) $state['delete_cursor'] + self::DELETE_BATCH );
+
 		for ( $index = (int) $state['delete_cursor']; $index < $end; ++$index ) {
-			$record = $this->registry->recordForHash( (string) $hashes[ $index ] );
-			if ( null === $record ) {
+			$output = (string) $paths[ $index ];
+
+			if ( ! $sidecars->isGeneratedName( $output ) || ! $this->generated->contains( $output ) || ! $filesystem->is_file( $output ) ) {
 				$state['skipped'] = (int) $state['skipped'] + 1;
 				continue;
 			}
 
-			$output = (string) $record['output_path'];
-			if ( ! $this->isConsistentRecord( $record ) ) {
-				$this->addError( $state, __( 'An inconsistent generated-file registry record was retained.', 'pdev-image-optimizer' ) );
-				continue;
-			}
-			if ( ! $filesystem->is_file( $output ) ) {
-				$this->registry->forgetHash( (string) $record['output_hash'] );
-				$state['skipped'] = (int) $state['skipped'] + 1;
-				continue;
-			}
-			$reason = $this->candidateReason( $record, Settings::get()['output_format'] );
-			if ( null === $reason ) {
+			$reason = $this->candidateReason( $output, $active_format );
+			if ( null === $reason || ( 'current_format' === $reason && 'all' !== (string) $state['mode'] ) ) {
 				$state['skipped'] = (int) $state['skipped'] + 1;
 				continue;
 			}
 
 			$bytes = max( 0, (int) $filesystem->size( $output ) );
 			if ( $filesystem->delete( $output, false, 'f' ) ) {
-				$this->registry->forgetHash( (string) $record['output_hash'] );
 				$state['deleted']     = (int) $state['deleted'] + 1;
 				$state['freed_bytes'] = (int) $state['freed_bytes'] + $bytes;
 				if ( 'current_format' === $reason ) {
-					$this->requireRegeneration( $record );
+					$state['invalidate_on_finish'] = true;
 				}
 			} else {
-				$this->addError( $state, __( 'An optimized file could not be deleted and remains registered.', 'pdev-image-optimizer' ) );
+				$this->addError( $state, __( 'An optimized file could not be deleted.', 'pdev-image-optimizer' ) );
 			}
 		}
 
 		$state['delete_cursor'] = $end;
-		$state['done']          = $end >= count( $hashes );
+		$state['done']          = $end >= count( $paths );
 		if ( $state['done'] ) {
 			$state['phase'] = 'deleted';
+			if ( ! empty( $state['invalidate_on_finish'] ) ) {
+				$this->invalidateOptimizationState();
+			}
 		}
 		$this->job->save( $state );
 
 		return $this->publicState( $state );
 	}
 
-	/** @param array<string,mixed>|null $record */
-	public function candidateReason( ?array $record, string $active_format ): ?string {
-		if ( null === $record || ! $this->isConsistentRecord( $record ) ) {
+	/**
+	 * Why a generated file is a cleanup candidate, or null when it is a current,
+	 * still-needed output. `$output` has already passed isGeneratedName().
+	 */
+	public function candidateReason( string $output, string $active_format ): ?string {
+		$parsed = ( new SidecarPath() )->parse( $output );
+		if ( null === $parsed ) {
 			return null;
 		}
 
-		$source = (string) $record['source_path'];
-		if ( ! Filesystem::instance()->is_file( $source ) ) {
+		if ( ! Filesystem::instance()->is_file( $parsed['source'] ) ) {
 			return 'missing_source';
 		}
-		if ( (string) $record['format'] !== $active_format ) {
+		if ( $parsed['format'] !== $active_format ) {
 			return 'inactive_format';
-		}
-		if ( 'attachment' === (string) $record['scope'] ) {
-			$attachment_id = (int) ( $record['attachment_id'] ?? 0 );
-			$post          = $attachment_id > 0 ? get_post( $attachment_id ) : null;
-			if ( ! $post instanceof \WP_Post || 'attachment' !== $post->post_type ) {
-				return 'stale_owner';
-			}
-			$known = array_map( 'wp_normalize_path', ( new AttachmentFiles() )->get( $attachment_id ) );
-			if ( ! in_array( wp_normalize_path( $source ), $known, true ) ) {
-				return 'stale_owner';
-			}
 		}
 
 		return 'current_format';
 	}
 
 	/**
-	 * Force the owner of a still-valid deleted output to regenerate it.
-	 *
-	 * @param array<string,mixed> $record
+	 * Deleting a still-current output means the source must be optimized again.
+	 * Without an ownership index we cannot target individual attachments, so the
+	 * whole optimization state is cleared — which is what an "all" cleanup means.
 	 */
-	private function requireRegeneration( array $record ): void {
-		if ( 'attachment' === (string) $record['scope'] ) {
-			$attachment_id = (int) ( $record['attachment_id'] ?? 0 );
-			if ( $attachment_id > 0 ) {
-				delete_post_meta( $attachment_id, Settings::ATTACHMENT_SIGNATURE_META );
-			}
-		} else {
-			delete_option( Settings::THEME_MANIFEST_OPTION );
-		}
-
+	private function invalidateOptimizationState(): void {
+		delete_post_meta_by_key( Settings::ATTACHMENT_SIGNATURE_META );
+		delete_option( Settings::THEME_MANIFEST_OPTION );
 		update_option( Settings::REOPTIMIZE_OPTION, true, false );
-	}
-
-	/** @param array<string,mixed> $record */
-	private function isConsistentRecord( array $record ): bool {
-		$output = wp_normalize_path( (string) ( $record['output_path'] ?? '' ) );
-		$source = wp_normalize_path( (string) ( $record['source_path'] ?? '' ) );
-		$format = (string) ( $record['format'] ?? '' );
-		$parsed = ( new SidecarPath() )->parse( $output );
-
-		return null !== $parsed
-			&& $source === $parsed['source']
-			&& $format === $parsed['format']
-			&& hash( 'sha256', $output ) === (string) ( $record['output_hash'] ?? '' )
-			&& hash( 'sha256', $source ) === (string) ( $record['source_hash'] ?? '' )
-			&& $this->registry->isOwnedOutput( $source, $output, $format );
+		Settings::resetOptimizationJob();
 	}
 
 	/** @param array<string,mixed> $state */
@@ -217,7 +199,7 @@ final class CleanupService {
 	 *  @return array<string,mixed>
 	 */
 	private function publicState( array $state ): array {
-		unset( $state['candidate_hashes'], $state['cursor'], $state['delete_cursor'] );
+		unset( $state['candidate_paths'], $state['delete_cursor'], $state['invalidate_on_finish'] );
 
 		return $state;
 	}

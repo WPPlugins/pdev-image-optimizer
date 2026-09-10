@@ -6,7 +6,6 @@ use FilesystemIterator;
 use PDEV\ImageOptimizer\Filesystem;
 use PDEV\ImageOptimizer\Diagnostics\ErrorLog;
 use PDEV\ImageOptimizer\Settings;
-use PDEV\ImageOptimizer\Storage\SidecarRegistry;
 use PDEV\ImageOptimizer\Storage\StorageStats;
 use RecursiveCallbackFilterIterator;
 use RecursiveDirectoryIterator;
@@ -243,17 +242,6 @@ final class ThemeImages {
 			$item_errors = array();
 			try {
 				$converted = $this->converter->convertFile( $path, true );
-				if ( $converted ) {
-					$output = ( new SidecarPath() )->for( $path, Settings::get()['output_format'] );
-					try {
-						( new SidecarRegistry() )->record( $path, $output, 'theme', null );
-					} catch ( Throwable $exception ) {
-						if ( $filesystem->is_file( $output ) ) {
-							$filesystem->delete( $output );
-						}
-						throw $exception;
-					}
-				}
 				++$result[ $converted ? 'converted' : 'skipped' ];
 				$manifest[ $this->relativePath( $path ) ] = array(
 					'signature' => $signature,

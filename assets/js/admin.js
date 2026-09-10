@@ -97,6 +97,8 @@
 	const library = document.querySelector('[data-pdev-image-optimizer-library]');
 	if (library && window.pdevImageOptimizerAdmin) {
 		const start = library.querySelector('[data-pdev-image-optimizer-start]');
+		const forceAll = library.querySelector('[data-pdev-image-optimizer-force-all]');
+		const stopButton = library.querySelector('[data-pdev-image-optimizer-stop]');
 		const summary = library.querySelector('[data-pdev-image-optimizer-library-summary]');
 		const progress = library.querySelector('[data-pdev-image-optimizer-progress]');
 		const totalNode = library.querySelector('[data-pdev-image-optimizer-total]');
@@ -132,11 +134,32 @@
 		let themePending = 0;
 		let currentFailures = [];
 		let newRun = false;
+		let forceAllRun = false;
 		let activeJob = false;
 		let cooldownMs = 1000;
 		let transientFailures = 0;
 		let lockRetries = 0;
 		let running = false;
+		let stopRequested = false;
+		let startLabel = start.textContent;
+
+		// Central place for the three control buttons — keeps their enabled state
+		// and the primary button's label consistent everywhere.
+		const updateControls = () => {
+			const empty = total + themeTotal === 0;
+			start.disabled = running || empty;
+			start.textContent = activeJob ? 'Continue optimization' : startLabel;
+			if (stopButton) {
+				stopButton.hidden = !running;
+				stopButton.disabled = !running || stopRequested;
+			}
+			if (forceAll) {
+				// Available once at least one image is optimized and no run is
+				// actively in progress — including from a paused job, where
+				// "Continue" and "Force optimize all" are both offered.
+				forceAll.disabled = running || optimized + themeOptimized === 0;
+			}
+		};
 
 		const wait = (milliseconds) =>
 			new Promise((resolve) => window.setTimeout(resolve, Math.max(0, Number(milliseconds) || 0)));
@@ -307,6 +330,7 @@
 				themePendingNode.textContent = String(themePending);
 				themeSummary.textContent = `${themeOptimized} of ${themeTotal} theme images are optimized; ${themePending} are waiting.`;
 			}
+			updateControls();
 		};
 
 		const logItems = (items) => {
@@ -330,17 +354,33 @@
 			}
 		};
 
+		const finishStop = () => {
+			stopRequested = false;
+			running = false;
+			activeJob = true;
+			appendLog('Optimization stopped. Progress is saved — click Continue optimization to resume.', 'scan');
+			summary.textContent = `${optimized} of ${total} attachments are optimized; optimization is paused.`;
+			updateControls();
+		};
+
 		const runBatch = async () => {
+			if (stopRequested) {
+				finishStop();
+				return;
+			}
 			try {
-				const shouldStartNewRun = newRun;
-				newRun = false;
 				const result = await request('POST', {
-					new_run: shouldStartNewRun,
+					new_run: newRun,
+					force_all: forceAllRun,
 				});
+				// Only clear the one-shot flags once a batch has actually landed,
+				// so a 409/transient retry still re-sends them.
+				newRun = false;
+				forceAllRun = false;
 				activeJob = !result.done;
 				transientFailures = 0;
 				lockRetries = 0;
-				cooldownMs = Number(result.job?.cooldown_ms || result.performance?.cooldown_ms || 1000);
+				cooldownMs = Number(result.job?.cooldown_ms ?? result.performance?.cooldown_ms ?? 1000);
 				total = result.total;
 				themeTotal = result.theme.total;
 
@@ -386,9 +426,14 @@
 					if (!result.status?.reoptimization_required && reoptimizationNotice) {
 						reoptimizationNotice.remove();
 					}
-					start.disabled = false;
-					start.textContent = 'Optimize again';
 					running = false;
+					stopRequested = false;
+					startLabel = 'Optimize again';
+					updateControls();
+					return;
+				}
+				if (stopRequested) {
+					finishStop();
 					return;
 				}
 				summary.textContent = `${optimized} of ${total} attachments are optimized; optimization is in progress.`;
@@ -438,26 +483,39 @@
 				appendLog(message, 'error');
 				appendError(message);
 				summary.textContent = window.pdevImageOptimizerAdmin.i18n.failed;
-				start.disabled = false;
-				start.textContent = activeJob ? 'Continue optimization' : start.textContent;
 				running = false;
+				stopRequested = false;
+				updateControls();
 			}
 		};
 
-		const startOptimization = (forceNewRun = false) => {
+		const startOptimization = (forceNewRun = false, forceAllImages = false) => {
 			if (running) {
 				return;
 			}
 
 			running = true;
-			newRun = forceNewRun || !activeJob;
+			stopRequested = false;
+			newRun = forceNewRun || forceAllImages || !activeJob;
+			forceAllRun = forceAllImages;
 			transientFailures = 0;
 			lockRetries = 0;
 			if (newRun) {
 				resetErrors();
 				log.innerHTML = '';
 			}
-			start.disabled = true;
+			if (forceAllImages) {
+				// A forced run re-optimizes every file from scratch — reset the
+				// counters now instead of leaving them at the previous totals,
+				// which made the progress bar look already complete.
+				optimized = 0;
+				themeOptimized = 0;
+				pending = total;
+				themePending = themeTotal;
+				activeJob = false;
+				renderStorage(null);
+			}
+			updateControls();
 			summary.textContent = window.pdevImageOptimizerAdmin.i18n.working;
 			appendLog(window.pdevImageOptimizerAdmin.i18n.scanning, 'scan');
 			if (storageSummary) {
@@ -475,7 +533,7 @@
 			themeOptimized = result.theme.optimized;
 			themePending = result.theme.pending;
 			activeJob = Boolean(result.job?.active);
-			cooldownMs = Number(result.job?.cooldown_ms || 1000);
+			cooldownMs = Number(result.job?.cooldown_ms ?? 1000);
 			renderFailures(result.failures);
 			renderStorage(result.storage);
 			render();
@@ -488,6 +546,9 @@
 
 			const queue = [...currentFailures];
 			start.disabled = true;
+			if (forceAll) {
+				forceAll.disabled = true;
+			}
 			retryErrors.disabled = true;
 			summary.textContent = window.pdevImageOptimizerAdmin.i18n.retrying;
 			appendLog(window.pdevImageOptimizerAdmin.i18n.retrying, 'scan');
@@ -527,8 +588,7 @@
 				summary.textContent = window.pdevImageOptimizerAdmin.i18n.failed;
 			} finally {
 				render();
-				start.disabled = total + themeTotal === 0;
-				start.textContent = activeJob ? 'Continue optimization' : start.textContent;
+				updateControls();
 				retryErrors.disabled = false;
 			}
 		};
@@ -545,9 +605,8 @@
 					`Status loaded: ${optimized} of ${total} attachments and ${themeOptimized} of ${themeTotal} theme images are optimized.`,
 					'scan'
 				);
-				start.disabled = total + themeTotal === 0;
+				updateControls();
 				if (activeJob) {
-					start.textContent = 'Continue optimization';
 					summary.textContent = `${optimized} of ${total} attachments are optimized; the previous job can be continued.`;
 				}
 				if (autoStart) {
@@ -561,6 +620,23 @@
 			});
 
 		start.addEventListener('click', () => startOptimization(false));
+		forceAll?.addEventListener('click', () => {
+			if (forceAll.disabled) {
+				return;
+			}
+			if (forceAll.dataset.confirm && !window.confirm(forceAll.dataset.confirm)) {
+				return;
+			}
+			startOptimization(true, true);
+		});
+		stopButton?.addEventListener('click', () => {
+			if (!running || stopRequested) {
+				return;
+			}
+			stopRequested = true;
+			stopButton.disabled = true;
+			summary.textContent = 'Finishing the current image, then stopping…';
+		});
 		retryErrors?.addEventListener('click', retryFailedImages);
 	}
 
@@ -800,7 +876,6 @@
 			current: cleanup.querySelector('[data-pdev-cleanup-current]'),
 			missing: cleanup.querySelector('[data-pdev-cleanup-missing]'),
 			inactive: cleanup.querySelector('[data-pdev-cleanup-inactive]'),
-			stale: cleanup.querySelector('[data-pdev-cleanup-stale]'),
 			skipped: cleanup.querySelector('[data-pdev-cleanup-skipped]'),
 		};
 		const log = cleanup.querySelector('[data-pdev-cleanup-log]');
@@ -835,7 +910,6 @@
 			nodes.current.textContent = Number(result.current_format || 0).toLocaleString();
 			nodes.missing.textContent = Number(result.missing_source || 0).toLocaleString();
 			nodes.inactive.textContent = Number(result.inactive_format || 0).toLocaleString();
-			nodes.stale.textContent = Number(result.stale_owner || 0).toLocaleString();
 			nodes.skipped.textContent = Number(result.skipped || 0).toLocaleString();
 			progress.style.width = result.done ? '100%' : '50%';
 			if (result.phase === 'preview') {
@@ -844,7 +918,7 @@
 			} else if (result.phase === 'deleted') {
 				summary.textContent = `${result.deleted} files deleted; ${formatCleanupBytes(result.freed_bytes)} freed.`;
 			} else if (result.phase === 'scanning') {
-				summary.textContent = 'Scanning registered generated files…';
+				summary.textContent = 'Scanning the uploads and theme folders for generated files…';
 			}
 			const errors = Array.isArray(result.errors) ? result.errors : [];
 			log.hidden = errors.length === 0;

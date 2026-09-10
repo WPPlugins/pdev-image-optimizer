@@ -10,7 +10,6 @@ use PDEV\ImageOptimizer\Diagnostics\ErrorLog;
 use PDEV\ImageOptimizer\Rest\BulkRoute;
 use PDEV\ImageOptimizer\Rest\CleanupRoute;
 use PDEV\ImageOptimizer\Rest\ThumbnailRoute;
-use PDEV\ImageOptimizer\Storage\SidecarRegistry;
 use PDEV\ImageOptimizer\Thumbnails\ThumbnailReport;
 use PDEV\ImageOptimizer\Thumbnails\ThumbnailService;
 
@@ -26,6 +25,10 @@ final class Plugin {
 		self::$booted = true;
 		ErrorLog::registerFatalHandler();
 
+		if ( defined( 'WP_CLI' ) && \WP_CLI ) {
+			\WP_CLI::add_command( 'pdevio', Cli\Command::class );
+		}
+
 		$converter       = new Converter();
 		$page            = new Page( $converter );
 		$route           = new BulkRoute( $converter );
@@ -34,6 +37,7 @@ final class Plugin {
 
 		add_action( 'admin_menu', array( $page, 'registerMenu' ), PHP_INT_MAX - 1 );
 		add_action( 'init', array( self::class, 'maybeUpgrade' ), 1 );
+		add_action( 'init', array( self::class, 'maybeDropLegacyIndex' ), 1 );
 		add_action( 'admin_enqueue_scripts', array( $page, 'enqueueAssets' ) );
 		add_action( 'admin_post_pdev_image_optimizer_save_settings', array( $page, 'saveSettings' ) );
 		add_action( 'admin_post_pdev_image_optimizer_download_diagnostic', array( $page, 'downloadDiagnosticReport' ) );
@@ -74,7 +78,8 @@ final class Plugin {
 			add_option( Settings::OPTION_NAME, Settings::defaults(), '', false );
 		}
 
-		SidecarRegistry::install();
+		self::dropLegacyIndexTable();
+		update_option( Settings::SIDECAR_INDEX_DROPPED_OPTION, 1, false );
 		update_option( Settings::SIDECAR_UPGRADE_OPTION, Settings::SIDECAR_NAMING_VERSION, false );
 		( new ApacheRules() )->sync();
 	}
@@ -84,12 +89,41 @@ final class Plugin {
 			return;
 		}
 
-		SidecarRegistry::install();
 		( new ApacheRules() )->sync();
 		DeliveryTest::clear();
 		update_option( Settings::REOPTIMIZE_OPTION, true, false );
 		Settings::resetOptimizationJob();
 		update_option( Settings::SIDECAR_UPGRADE_OPTION, Settings::SIDECAR_NAMING_VERSION, false );
+	}
+
+	/**
+	 * One-shot removal of the generated-file ownership table used by earlier
+	 * versions. Generated files are now identified by their canonical name and location,
+	 * so the table only wastes space. Guarded by its own option so it never
+	 * touches the schema more than once, and kept separate from maybeUpgrade()
+	 * so it does not depend on the sidecar-naming version.
+	 */
+	public static function maybeDropLegacyIndex(): void {
+		if ( get_option( Settings::SIDECAR_INDEX_DROPPED_OPTION, false ) ) {
+			return;
+		}
+
+		self::dropLegacyIndexTable();
+		// The cleanup job state changed shape with the index removal; drop any
+		// in-progress preview from the previous version.
+		delete_option( Settings::CLEANUP_JOB_OPTION );
+		update_option( Settings::SIDECAR_INDEX_DROPPED_OPTION, 1, false );
+	}
+
+	private static function dropLegacyIndexTable(): void {
+		global $wpdb;
+
+		if ( ! isset( $wpdb ) ) {
+			return;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time removal of a table this plugin no longer uses.
+		$wpdb->query( 'DROP TABLE IF EXISTS ' . $wpdb->prefix . 'pdev_image_optimizer_sidecars' );
 	}
 
 	public static function deactivate(): void {

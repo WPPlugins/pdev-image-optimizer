@@ -26,6 +26,7 @@ delete_option( 'pdev_image_optimizer_job' );
 delete_option( 'pdev_image_optimizer_job_lock' );
 delete_option( 'pdev_image_optimizer_delivery_test' );
 delete_option( 'pdev_image_optimizer_sidecar_upgrade' );
+delete_option( 'pdev_image_optimizer_sidecar_index_dropped' );
 delete_option( 'pdev_image_optimizer_cleanup_job' );
 delete_option( 'pdev_image_optimizer_cloudflare_settings' );
 delete_option( 'pdev_image_optimizer_cloudflare_token' );
@@ -36,39 +37,46 @@ global $wpdb;
 
 /*
  * Generated files are kept unless the operator opted in. Deletion is time-boxed
- * and touches only exact .pio.* outputs from the registry, never originals.
+ * and touches only files named like image.jpg.pio.webp inside the uploads or
+ * active theme folders, never originals or files without a source extension.
  */
 if ( $pdev_image_optimizer_delete_generated ) {
 	$pdev_image_optimizer_deadline = time() + 15;
-	$pdev_image_optimizer_last_id  = 0;
-	$pdev_image_optimizer_batch    = 0;
-	$wpdb->hide_errors();
+	$pdev_image_optimizer_upload   = wp_upload_dir();
+	$pdev_image_optimizer_roots    = array_filter(
+		array(
+			! empty( $pdev_image_optimizer_upload['basedir'] ) ? (string) $pdev_image_optimizer_upload['basedir'] : '',
+			(string) get_stylesheet_directory(),
+		),
+		static function ( $pdev_image_optimizer_dir ): bool {
+			return '' !== $pdev_image_optimizer_dir && is_dir( $pdev_image_optimizer_dir );
+		}
+	);
 
-	do {
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time uninstall cleanup; the table is dropped immediately after.
-		$pdev_image_optimizer_rows = $wpdb->get_results(
-			$wpdb->prepare(
-				'SELECT id, output_path FROM ' . $wpdb->prefix . 'pdev_image_optimizer_sidecars WHERE id > %d ORDER BY id ASC LIMIT 200',
-				$pdev_image_optimizer_last_id
-			),
-			ARRAY_A
-		);
+	foreach ( array_unique( $pdev_image_optimizer_roots ) as $pdev_image_optimizer_root ) {
+		try {
+			$pdev_image_optimizer_iterator = new RecursiveIteratorIterator(
+				new RecursiveDirectoryIterator( $pdev_image_optimizer_root, FilesystemIterator::SKIP_DOTS )
+			);
+		} catch ( \Throwable $pdev_image_optimizer_e ) {
+			continue;
+		}
 
-		$pdev_image_optimizer_rows  = is_array( $pdev_image_optimizer_rows ) ? $pdev_image_optimizer_rows : array();
-		$pdev_image_optimizer_batch = count( $pdev_image_optimizer_rows );
-
-		foreach ( $pdev_image_optimizer_rows as $pdev_image_optimizer_row ) {
-			$pdev_image_optimizer_last_id = (int) $pdev_image_optimizer_row['id'];
-			$pdev_image_optimizer_output  = (string) $pdev_image_optimizer_row['output_path'];
-
-			if ( preg_match( '/\.pio\.(?:webp|avif)$/D', $pdev_image_optimizer_output ) && file_exists( $pdev_image_optimizer_output ) ) {
-				wp_delete_file( $pdev_image_optimizer_output );
+		foreach ( $pdev_image_optimizer_iterator as $pdev_image_optimizer_file ) {
+			if ( time() >= $pdev_image_optimizer_deadline ) {
+				break 2;
+			}
+			if ( ! $pdev_image_optimizer_file instanceof SplFileInfo || ! $pdev_image_optimizer_file->isFile() ) {
+				continue;
+			}
+			if ( preg_match( '/\.(jpe?g|png|gif|webp)\.pio\.(webp|avif)$/iD', $pdev_image_optimizer_file->getPathname() ) ) {
+				wp_delete_file( $pdev_image_optimizer_file->getPathname() );
 			}
 		}
-	} while ( 200 === $pdev_image_optimizer_batch && time() < $pdev_image_optimizer_deadline );
+	}
 }
 
-// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time table removal during uninstall.
+// phpcs:ignore WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time removal of a table earlier versions created.
 $wpdb->query( 'DROP TABLE IF EXISTS ' . $wpdb->prefix . 'pdev_image_optimizer_sidecars' );
 
 if ( ! function_exists( 'WP_Filesystem' ) ) {

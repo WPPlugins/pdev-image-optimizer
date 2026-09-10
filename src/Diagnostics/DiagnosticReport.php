@@ -127,6 +127,7 @@ final class DiagnosticReport {
 				'quality'              => $settings['quality'],
 				'automatic_conversion' => $settings['auto_conversion'],
 				'active_theme_images'  => $settings['optimize_theme_images'],
+				'optimization_speed'   => $settings['optimization_speed'],
 			),
 			'delivery'         => array(
 				'web_server_mode'           => $rules->isNginx() ? 'nginx' : 'apache-compatible',

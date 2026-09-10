@@ -5,24 +5,27 @@ namespace PDEV\ImageOptimizer;
 final class Settings {
 
 
-	public const OPTION_NAME               = 'pdev_image_optimizer_settings';
-	public const REOPTIMIZE_OPTION         = 'pdev_image_optimizer_reoptimization_required';
-	public const ATTACHMENT_SIGNATURE_META = '_pdev_image_optimizer_optimized_signature';
-	public const THEME_MANIFEST_OPTION     = 'pdev_image_optimizer_theme_manifest';
-	public const THEME_SCAN_OPTION         = 'pdev_image_optimizer_theme_scan';
-	public const FAILURES_OPTION           = 'pdev_image_optimizer_last_failures';
-	public const THUMBNAIL_REPORT_OPTION   = 'pdev_image_optimizer_thumbnail_report';
-	public const ERROR_LOG_OPTION          = 'pdev_image_optimizer_error_log';
-	public const STORAGE_STATS_OPTION      = 'pdev_image_optimizer_storage_stats';
-	public const STORAGE_RUN_OPTION        = 'pdev_image_optimizer_storage_run';
-	public const OPTIMIZATION_JOB_OPTION   = 'pdev_image_optimizer_job';
-	public const OPTIMIZATION_LOCK_OPTION  = 'pdev_image_optimizer_job_lock';
-	public const DELIVERY_TEST_OPTION      = 'pdev_image_optimizer_delivery_test';
-	public const SIDECAR_UPGRADE_OPTION    = 'pdev_image_optimizer_sidecar_upgrade';
-	public const SIDECAR_NAMING_VERSION    = 'pio-v1';
-	public const CLEANUP_JOB_OPTION        = 'pdev_image_optimizer_cleanup_job';
+	public const OPTION_NAME                  = 'pdev_image_optimizer_settings';
+	public const REOPTIMIZE_OPTION            = 'pdev_image_optimizer_reoptimization_required';
+	public const ATTACHMENT_SIGNATURE_META    = '_pdev_image_optimizer_optimized_signature';
+	public const THEME_MANIFEST_OPTION        = 'pdev_image_optimizer_theme_manifest';
+	public const THEME_SCAN_OPTION            = 'pdev_image_optimizer_theme_scan';
+	public const FAILURES_OPTION              = 'pdev_image_optimizer_last_failures';
+	public const THUMBNAIL_REPORT_OPTION      = 'pdev_image_optimizer_thumbnail_report';
+	public const ERROR_LOG_OPTION             = 'pdev_image_optimizer_error_log';
+	public const STORAGE_STATS_OPTION         = 'pdev_image_optimizer_storage_stats';
+	public const STORAGE_RUN_OPTION           = 'pdev_image_optimizer_storage_run';
+	public const OPTIMIZATION_JOB_OPTION      = 'pdev_image_optimizer_job';
+	public const OPTIMIZATION_LOCK_OPTION     = 'pdev_image_optimizer_job_lock';
+	public const DELIVERY_TEST_OPTION         = 'pdev_image_optimizer_delivery_test';
+	public const SIDECAR_UPGRADE_OPTION       = 'pdev_image_optimizer_sidecar_upgrade';
+	public const SIDECAR_NAMING_VERSION       = 'pio-v1';
+	public const SIDECAR_INDEX_DROPPED_OPTION = 'pdev_image_optimizer_sidecar_index_dropped';
+	public const CLEANUP_JOB_OPTION           = 'pdev_image_optimizer_cleanup_job';
 
-	/** @return array{output_format:string,source_formats:string[],quality:int,auto_conversion:bool,optimize_theme_images:bool,delete_generated_on_uninstall:bool} */
+	public const OPTIMIZATION_SPEEDS = array( 'conservative', 'balanced', 'fast' );
+
+	/** @return array{output_format:string,source_formats:string[],quality:int,auto_conversion:bool,optimize_theme_images:bool,delete_generated_on_uninstall:bool,optimization_speed:string} */
 	public static function defaults(): array {
 		return array(
 			'output_format'                 => 'webp',
@@ -31,10 +34,11 @@ final class Settings {
 			'auto_conversion'               => true,
 			'optimize_theme_images'         => false,
 			'delete_generated_on_uninstall' => false,
+			'optimization_speed'            => 'balanced',
 		);
 	}
 
-	/** @return array{output_format:string,source_formats:string[],quality:int,auto_conversion:bool,optimize_theme_images:bool,delete_generated_on_uninstall:bool} */
+	/** @return array{output_format:string,source_formats:string[],quality:int,auto_conversion:bool,optimize_theme_images:bool,delete_generated_on_uninstall:bool,optimization_speed:string} */
 	public static function get(): array {
 		$value = get_option( self::OPTION_NAME, array() );
 
@@ -55,6 +59,9 @@ final class Settings {
 			$sources = array_values( array_diff( $sources, array( 'webp' ) ) );
 		}
 
+		$speed = isset( $input['optimization_speed'] ) ? sanitize_key( (string) $input['optimization_speed'] ) : $defaults['optimization_speed'];
+		$speed = in_array( $speed, self::OPTIMIZATION_SPEEDS, true ) ? $speed : $defaults['optimization_speed'];
+
 		return array(
 			'output_format'                 => $output,
 			'source_formats'                => $sources,
@@ -62,7 +69,35 @@ final class Settings {
 			'auto_conversion'               => ! empty( $input['auto_conversion'] ),
 			'optimize_theme_images'         => ! empty( $input['optimize_theme_images'] ),
 			'delete_generated_on_uninstall' => ! empty( $input['delete_generated_on_uninstall'] ),
+			'optimization_speed'            => $speed,
 		);
+	}
+
+	/**
+	 * Ceilings the adaptive bulk throttle may ramp to for the chosen speed. The
+	 * mechanism is unchanged — a slow or memory-heavy batch still drops straight
+	 * back to one image per request — this only sets how far a server that keeps
+	 * proving itself fast is allowed to go.
+	 *
+	 * @return array{max_batch:int,min_cooldown_ms:int}
+	 */
+	public static function speedProfile(): array {
+		$profiles = array(
+			'conservative' => array(
+				'max_batch'       => 2,
+				'min_cooldown_ms' => 800,
+			),
+			'balanced'     => array(
+				'max_batch'       => 4,
+				'min_cooldown_ms' => 300,
+			),
+			'fast'         => array(
+				'max_batch'       => 6,
+				'min_cooldown_ms' => 120,
+			),
+		);
+
+		return $profiles[ self::get()['optimization_speed'] ] ?? $profiles['balanced'];
 	}
 
 	/** @return string[] */

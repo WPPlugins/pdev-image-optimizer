@@ -64,7 +64,12 @@ final class BulkRoute {
 					'callback'            => array( $this, 'convertBatch' ),
 					'permission_callback' => array( $this, 'canManage' ),
 					'args'                => array(
-						'new_run' => array(
+						'new_run'   => array(
+							'type'              => 'boolean',
+							'default'           => false,
+							'sanitize_callback' => 'rest_sanitize_boolean',
+						),
+						'force_all' => array(
 							'type'              => 'boolean',
 							'default'           => false,
 							'sanitize_callback' => 'rest_sanitize_boolean',
@@ -121,8 +126,18 @@ final class BulkRoute {
 	}
 
 	private function runConversionBatch( WP_REST_Request $request, string $lock ): WP_REST_Response {
-		$new_run = rest_sanitize_boolean( $request->get_param( 'new_run' ) );
-		$state   = $this->job->current();
+		$force_all = rest_sanitize_boolean( $request->get_param( 'force_all' ) );
+		$new_run   = $force_all || rest_sanitize_boolean( $request->get_param( 'new_run' ) );
+		$state     = $this->job->current();
+
+		if ( $force_all ) {
+			// Re-optimize everything: drop the per-attachment and theme
+			// "already optimized" markers so no source is skipped this run.
+			delete_post_meta_by_key( Settings::ATTACHMENT_SIGNATURE_META );
+			delete_option( Settings::THEME_MANIFEST_OPTION );
+			update_option( Settings::REOPTIMIZE_OPTION, true, false );
+			$state = null;
+		}
 
 		if ( $new_run || null === $state ) {
 			$snapshot = $this->librarySnapshot();
@@ -135,7 +150,7 @@ final class BulkRoute {
 		$batch_started = microtime( true );
 		$base_scanned  = (int) $state['scanned'];
 		$max_attempts  = $this->maxAttachmentAttempts();
-		$batch_limit   = $this->singleImageBatches() ? 1 : (int) $state['batch_limit'];
+		$batch_limit   = max( 1, min( (int) $state['batch_limit'], $this->maxBatchLimit() ) );
 		$batch         = $this->pendingBatch(
 			(int) $state['cursor_id'],
 			(int) $state['max_attachment_id'],
@@ -606,32 +621,64 @@ final class BulkRoute {
 		return 'avif' === Settings::get()['output_format'];
 	}
 
+	/**
+	 * How many images the adaptive throttle may ramp to per request. Comes from
+	 * the chosen optimization speed, overridable with the
+	 * `pdev_image_optimizer_max_batch_limit` filter. AVIF is always one.
+	 */
+	private function maxBatchLimit(): int {
+		if ( $this->singleImageBatches() ) {
+			return 1;
+		}
+
+		return max( 1, min( 16, (int) apply_filters( 'pdev_image_optimizer_max_batch_limit', Settings::speedProfile()['max_batch'] ) ) );
+	}
+
+	/**
+	 * The shortest cooldown the throttle may settle on between requests once the
+	 * server keeps proving itself fast. From the optimization speed, overridable
+	 * with `pdev_image_optimizer_min_cooldown_ms`.
+	 */
+	private function minCooldownMs(): int {
+		return max( 0, min( 5000, (int) apply_filters( 'pdev_image_optimizer_min_cooldown_ms', Settings::speedProfile()['min_cooldown_ms'] ) ) );
+	}
+
 	/** @param array<string,mixed> $state
 	 *  @return array<string,mixed>
 	 */
 	private function adjustLoad( array $state, int $duration_ms, int $peak_memory ): array {
-		$slow = $duration_ms >= (int) ( self::SLOW_BATCH_SECONDS * 1000 )
+		$slow            = $duration_ms >= (int) ( self::SLOW_BATCH_SECONDS * 1000 )
 			|| $peak_memory >= self::HIGH_MEMORY_BYTES;
+		$memory_headroom = $peak_memory < (int) ( self::HIGH_MEMORY_BYTES * 0.6 );
+		$max_batch       = $this->maxBatchLimit();
+		$min_cooldown    = $this->minCooldownMs();
 
 		if ( $slow ) {
+			// A batch that ran long or hit the memory ceiling: back off hard.
 			$state['batch_limit']  = 1;
 			$state['cooldown_ms']  = 2000;
 			$state['fast_batches'] = 0;
-		} elseif ( $duration_ms <= 2500 ) {
-			$state['fast_batches'] = min( 3, (int) $state['fast_batches'] + 1 );
-			if ( 3 <= $state['fast_batches'] && ! $this->singleImageBatches() ) {
-				$state['batch_limit'] = 2;
-			}
-			$state['cooldown_ms'] = 2 === (int) $state['batch_limit'] ? 750 : 1000;
 		} elseif ( $duration_ms > 6000 ) {
 			$state['batch_limit']  = 1;
 			$state['cooldown_ms']  = 1500;
 			$state['fast_batches'] = 0;
+		} elseif ( $duration_ms <= 2500 && $memory_headroom ) {
+			// The server keeps handling batches quickly with memory to spare —
+			// grow the batch one step per two consecutive fast batches and let
+			// the cooldown fall toward the speed profile's floor.
+			$state['fast_batches'] = min( 20, (int) $state['fast_batches'] + 1 );
+			if ( (int) $state['fast_batches'] >= 2 && 0 === (int) $state['fast_batches'] % 2 ) {
+				$state['batch_limit'] = min( $max_batch, (int) $state['batch_limit'] + 1 );
+			}
+			$state['cooldown_ms'] = $duration_ms <= 1200 ? $min_cooldown : max( $min_cooldown, 600 );
 		} else {
+			// Steady (2.5–6 s) or fast but memory-tight: hold position.
+			$state['batch_limit']  = min( (int) $state['batch_limit'], $max_batch );
 			$state['cooldown_ms']  = 1000;
 			$state['fast_batches'] = 0;
 		}
 
+		$state['batch_limit']      = max( 1, min( $max_batch, (int) $state['batch_limit'] ) );
 		$state['last_batch_ms']    = $duration_ms;
 		$state['last_peak_memory'] = max( 0, $peak_memory );
 

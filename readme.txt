@@ -1,105 +1,207 @@
-=== PDEV Image Optimizer ===
+=== PDEV Image Optimizer - WebP & AVIF ===
 Contributors: grzegorzpuszka
 Donate link: https://ko-fi.com/puszkadev
-Tags: webp, avif, images, optimization, thumbnails
+Tags: image optimizer, image optimization, webp, avif, image compression
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.3.2
+Stable tag: 1.4.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Create WebP or AVIF copies of WordPress images locally and serve them without changing original URLs. Free, simple, and without a PRO version.
+Speed up WordPress image delivery with local WebP and AVIF optimization. Free, unlimited, with no cloud service, account, subscription, or PRO version.
 
 == Description ==
 
-PDEV Image Optimizer was created because I needed a small image optimization plugin that simply did its job. I did not need a cloud dashboard, a subscription, or a long list of advanced settings. I also did not want basic features to stop working behind a paywall after installing the plugin.
+PDEV Image Optimizer helps reduce image size and improve WordPress page load performance by converting JPEG, PNG, GIF, and WebP images locally to modern WebP or AVIF formats.
 
-This plugin is completely free and will remain free. There is no PRO version, no limited free plan, no account, and no feature unlock hidden in the settings.
+Optimize new uploads automatically or convert your existing Media Library in restartable batches. Smaller WebP and AVIF files can reduce image transfer size and improve page load performance, especially on image-heavy WordPress sites.
+
+Images never leave your server. There are no image limits, no external optimization service, no account, no subscription, and no PRO version.
+
+Original images remain untouched. WordPress continues using the existing image URLs while supported browsers receive optimized WebP or AVIF files automatically.
+
+= Why PDEV Image Optimizer? =
+
+* **WebP and AVIF support** using Imagick or GD.
+* **Faster image delivery** through smaller modern image formats.
+* **100% local image optimization** - images are not uploaded to an external service.
+* **Unlimited images** - no monthly quota or conversion credits.
+* **No account or API key required** for image conversion.
+* **No subscription or paid plan.**
+* **No PRO version or feature paywall.**
+* **Original images are never replaced or deleted during optimization.**
+* **Automatic optimization** of new uploads and WordPress thumbnails.
+* **Bulk optimization** for an existing Media Library with restartable progress.
+* **Apache, LiteSpeed, and Nginx support.**
+* **Optional Cloudflare integration.**
+
+PDEV Image Optimizer was created as a lightweight alternative to image optimization plugins that depend on cloud dashboards, subscriptions, usage limits, or paid feature unlocks.
+
+The goal is simple: generate modern image formats locally, reduce unnecessary image transfer, serve optimized images correctly, and provide enough diagnostics to understand when server configuration prevents optimization or delivery from working.
 
 = What does the plugin do? =
 
-PDEV Image Optimizer creates WebP or AVIF copies of images from the WordPress Media Library. It can convert new uploads automatically and process an existing library in small batches that can be stopped and continued later.
+PDEV Image Optimizer creates WebP or AVIF copies of images from the WordPress Media Library.
 
-You only choose:
+It can:
+
+* Automatically optimize newly uploaded images.
+* Convert an existing Media Library in small, restartable batches.
+* Process WordPress thumbnail sizes.
+* Optionally optimize supported images from the active theme.
+* Scan for missing or obsolete thumbnails.
+* Regenerate missing or all registered thumbnail sizes.
+* Preview and clean obsolete PDEV-generated optimized files.
+* Show storage savings and estimated transfer savings.
+* Detect conflicting image plugins and rewrite rules.
+* Test whether optimized images are actually delivered to visitors.
+* Generate ready-to-copy Nginx configuration.
+* Integrate optionally with Cloudflare.
+* Provide a privacy-safe system report for troubleshooting.
+* Run bulk optimization, cleanup, the delivery test, and settings changes from WP-CLI with `wp pdevio`.
+
+You only need to choose:
 
 * WebP or AVIF as the output format.
 * Which source formats should be converted: JPEG, PNG, GIF, or WebP where applicable.
 * Conversion quality.
-* Whether new uploads and images from the active theme should be processed.
-
-The plugin also includes thumbnail scanning and regeneration, preview-first cleanup of obsolete PDEV-generated files, storage savings statistics, conflict detection, optional Cloudflare support, and a detailed system report for troubleshooting. The Settings overview explains failed checks and links directly to the action needed to resolve each problem.
+* Whether new uploads should be optimized automatically.
+* Whether supported images from the active theme should also be processed.
 
 = Main features =
 
-* Local WebP and AVIF conversion with Imagick or GD.
-* Automatic conversion of new uploads and WordPress thumbnails.
-* Restartable optimization of the existing Media Library.
+* Local WebP and AVIF image conversion with Imagick or GD.
+* Automatic optimization of new WordPress uploads and generated thumbnails.
+* Restartable bulk optimization of the existing Media Library.
 * Optional optimization of supported images from the active theme.
 * Thumbnail scan, missing-thumbnail repair, full regeneration, and obsolete-file cleanup.
-* Registry-backed cleanup that previews count and size before deleting only verified `.pio.webp` and `.pio.avif` outputs, either just the obsolete ones or every generated file.
-* Per-image safety limits that skip unsafe files without stopping the whole batch.
-* Storage and estimated transfer savings statistics.
-* Apache/LiteSpeed `.htaccess` delivery and generated Nginx configuration.
+* Cleanup that previews count and size before deleting only files whose name and location mark them as PDEV-generated (`image.jpg.pio.webp`).
+* Cleanup modes for obsolete generated files or all PDEV-generated optimized files.
+* Adjustable optimization speed, from a conservative shared-hosting profile to a fast profile for a VPS or dedicated server.
+* Per-image safety limits that skip unsafe files without stopping the complete optimization job.
+* WP-CLI command `wp pdevio` for optimization, targeted conversion, cleanup, status, the live delivery test, and format or speed changes.
+* Storage usage and estimated transfer savings statistics.
+* Apache and LiteSpeed delivery through managed `.htaccess` rewrite rules.
+* Generated Nginx configuration for servers where WordPress cannot modify the web-server configuration directly.
 * General image-plugin and rewrite-rule conflict detection.
 * Optional Cloudflare Free-compatible cache integration.
+* Live HTTP delivery test for WebP and AVIF responses.
 * Detailed privacy-safe system report with copy and JSON export.
-* Clear Settings overview with tested encoder support, server requirements, delivery status, and conflict checks.
-* Actionable recovery instructions and a live HTTP test for Apache/LiteSpeed and Nginx delivery.
+* Tested encoder support, server requirements, delivery status, and conflict checks, summarised on the main screen and detailed under System status.
+* Actionable recovery instructions when a configuration check fails.
 * Error history from the last 24 hours, limited to 50 entries.
-* No external conversion service, tracking, subscription, paywall, or PRO version.
+* No external conversion service, telemetry, tracking, subscription, paywall, or PRO version.
 
-= How does it work? =
+= How does image optimization work? =
 
 1. WordPress stores an image such as `photo.jpg` and usually creates thumbnail files such as `photo-768x512.jpg`.
-2. PDEV Image Optimizer uses Imagick, or GD as a fallback, to create an optimized file next to each source file. The file is named `photo.jpg.webp`, `photo.jpg.avif`, or for example `photo-768x512.jpg.webp`.
-3. The original image is not deleted, renamed, or replaced. WordPress content continues to use the original URL ending in `.jpg`, `.png`, `.gif`, or `.webp`.
-4. When a browser requests that original URL, the web server checks the browser's`Accept` header. If the browser supports the selected modern format and the sidecar file exists, the server returns the WebP or AVIF file instead.
-5. A browser without support receives the untouched original image.
+2. PDEV Image Optimizer uses Imagick, or GD as a fallback, to create an optimized file next to each source file.
+3. The optimized file is stored as a separate WebP or AVIF sidecar, for example `photo.jpg.webp`, `photo.jpg.avif`, or `photo-768x512.jpg.webp`.
+4. The original image is not deleted, renamed, or replaced.
+5. WordPress content continues using the existing URL ending in `.jpg`, `.png`, `.gif`, or `.webp`.
+6. When a browser requests the original URL, the web server checks the browser's `Accept` header.
+7. If the browser supports the selected modern format and the optimized sidecar exists, the server returns WebP or AVIF instead.
+8. Browsers without support receive the untouched original image.
 
-On Apache and compatible LiteSpeed servers, the plugin adds a clearly marked `PDEV Image Optimizer` block to `.htaccess` inside the uploads directory. If theme image optimization is enabled, it also manages a marked block in the active theme directory. The block uses rewrite rules, sets the correct MIME type, and adds `Vary: Accept` so caches know that one URL can return different file formats.
+This approach keeps existing WordPress URLs, post content, image references, and metadata unchanged.
 
-On Nginx, WordPress cannot safely edit the server configuration. PDEV Image Optimizer therefore shows ready-to-copy `map` and `location` blocks in **System status**. A server administrator must add them to the Nginx configuration and reload Nginx.
+= Image delivery on Apache and LiteSpeed =
 
-The Settings overview includes an optional live delivery test. It creates a temporary one-pixel source and optimized sidecar inside uploads, requests the source URL with the appropriate `Accept` header, verifies the returned HTTP status and `Content-Type`, and immediately removes both test files. The test runs only when an administrator clicks **Test image delivery**.
+On Apache and compatible LiteSpeed servers, PDEV Image Optimizer adds a clearly marked `PDEV Image Optimizer` block to `.htaccess` inside the uploads directory.
 
-Conversion and delivery are separate steps. If WebP or AVIF files exist on disk but the server rules are missing or ignored, conversion succeeded but visitors will still receive the original files. Check **System status** when this happens.
+If theme image optimization is enabled, the plugin also manages a marked block inside the active theme directory.
+
+The rules:
+
+* Detect WebP or AVIF browser support.
+* Serve the optimized sidecar when available.
+* Set the correct MIME type.
+* Add `Vary: Accept` so caches know that one URL can return different image formats.
+
+The uploads directory and its `.htaccess` file must be writable when the plugin needs to add or update these rules.
+
+= Image delivery on Nginx =
+
+WordPress cannot safely edit Nginx server configuration.
+
+PDEV Image Optimizer therefore generates ready-to-copy `map` and `location` blocks in **System status**.
+
+A server administrator must:
+
+1. Add the generated `map` block to the appropriate `http` context.
+2. Add the generated `location` block to the correct `server` context.
+3. Test the Nginx configuration.
+4. Reload Nginx.
+
+Conversion and delivery are separate steps. Successfully generated WebP or AVIF files do not guarantee that visitors receive them if the required server rules are missing.
+
+= Live image delivery test =
+
+The Settings overview includes an optional live delivery test.
+
+When an administrator clicks **Test image delivery**, PDEV Image Optimizer:
+
+1. Creates a temporary one-pixel source image and optimized sidecar inside uploads.
+2. Requests the original source URL with the appropriate `Accept` header.
+3. Checks the returned HTTP status and `Content-Type`.
+4. Immediately removes both temporary test files.
+
+A successful result confirms that the server is actually returning `image/webp` or `image/avif`.
+
+The test runs only when an administrator starts it manually.
 
 = Server requirements =
 
-The plugin needs both an image conversion library and working web-server rules.
-Installing and activating the plugin cannot add missing PHP extensions or change server configuration that your hosting provider has disabled.
+PDEV Image Optimizer needs both:
 
-Required for conversion:
+* A working PHP image conversion library.
+* Correct web-server configuration for automatic delivery.
+
+Installing the plugin cannot add missing PHP extensions or override restrictions imposed by your hosting provider.
+
+Required for image conversion:
 
 * WordPress 6.4 or newer.
 * PHP 8.0 or newer.
 * Imagick or GD installed and enabled in PHP.
-* The selected library must support the selected output format. WebP support does not automatically mean AVIF support.
+* The selected image library must support the selected output format.
+* WebP support does not automatically mean AVIF support.
 * The WordPress uploads directory must be writable by PHP.
-* Enough PHP/server memory and execution time for the size of your images.
+* The server must provide enough memory and execution time for the images being processed.
 
 Required for automatic delivery on Apache or LiteSpeed:
 
 * Apache-compatible rewrite support (`mod_rewrite`).
-* MIME and header support (`mod_mime` and `mod_headers`).
-* `.htaccess` files must be allowed and processed for the uploads directory. On Apache this normally requires an appropriate `AllowOverride` setting.
-* The uploads directory or its existing `.htaccess` file must be writable by PHP so the plugin can add its marked rules.
-* If theme images are enabled, the active theme directory and its `.htaccess` file must meet the same requirements.
+* MIME support (`mod_mime`).
+* Header support (`mod_headers`).
+* `.htaccess` files must be allowed and processed for the uploads directory.
+* On Apache, this normally requires an appropriate `AllowOverride` setting.
+* The uploads directory or its existing `.htaccess` file must be writable by PHP when the plugin manages delivery rules.
+* When theme image optimization is enabled, the active theme directory must meet the same requirements.
 
 Required for delivery on Nginx:
 
 * Access to the Nginx website configuration.
-* Permission to add the generated `map` block to the `http` context and the generated `location` block to the correct `server` context.
-* Permission to test and reload Nginx after changing its configuration.
+* Permission to add the generated `map` block to the `http` context.
+* Permission to add the generated `location` block to the correct `server` context.
+* Permission to test and reload Nginx after changing the configuration.
 
-If you use managed hosting and do not have access to these settings, ask the hosting provider whether Imagick/GD supports WebP or AVIF and whether the required Apache modules and `.htaccess` overrides are enabled. PDEV Image Optimizer cannot bypass server restrictions imposed by the hosting provider.
+If you use managed hosting and do not have access to these settings, ask your hosting provider:
+
+* Whether Imagick or GD supports WebP or AVIF.
+* Whether the required Apache modules are enabled.
+* Whether `.htaccess` overrides are allowed.
+
+PDEV Image Optimizer cannot bypass server restrictions imposed by the hosting provider.
 
 = Hosting resource protection and image limits =
 
-Image conversion can use considerably more memory than the compressed source file suggests. To reduce timeouts, 503 responses, and account resource-limit errors on shared hosting, PDEV Image Optimizer applies conservative limits before and during conversion.
+Image conversion can require considerably more memory than the compressed source file size suggests.
 
-Default limits applied to both Imagick and GD:
+To reduce timeouts, HTTP 503 responses, PHP crashes, and shared-hosting resource-limit errors, PDEV Image Optimizer applies conservative limits before and during conversion.
+
+Default limits for both Imagick and GD:
 
 * Maximum source file size: **64 MB**.
 * Maximum width or height: **16,384 pixels**.
@@ -109,7 +211,7 @@ Additional GD protection:
 
 * GD conversion uses a conservative **256 MB per-request memory budget**.
 * The estimate includes decoded image pixels, the source file, current PHP memory usage, and a reserved safety margin.
-* A hosting provider or PHP configuration may impose a lower effective limit.
+* Your hosting provider or PHP configuration may impose a lower effective limit.
 
 Additional Imagick protection:
 
@@ -119,91 +221,273 @@ Additional Imagick protection:
 * Processing time limit: **30 seconds**.
 * Thread limit: **1 thread**.
 
-These are safety ceilings, not resource reservations. The server may enforce lower limits, and increasing a PHP or plugin limit cannot bypass the hosting account's CPU, RAM, process, or I/O allowance.
+These values are safety ceilings, not resource reservations.
 
-Media Library optimization starts with one attachment per request and may use two only after several fast batches.
-Slow or memory-heavy batches automatically return to one attachment. Short pauses are added between requests, and temporary HTTP 409, 429, 502, 503, and 504 responses use an increasing retry delay. Progress is saved after every attachment, so a stopped job can be continued without starting the library scan from the beginning.
+The server or hosting account may enforce lower limits. Increasing a PHP or plugin limit cannot bypass CPU, RAM, process, disk, or I/O restrictions imposed by the hosting provider.
 
-One WordPress attachment can contain the original image and several thumbnail files. Processing one attachment can therefore still convert several physical files.
-Thumbnail regeneration always handles one attachment per request and waits briefly before requesting the next one. Thumbnail scanning is lighter and uses batches of up to five attachments.
+= Safe and restartable bulk optimization =
 
-An image that exceeds a safety limit is not converted. It is shown as a failed item with the reason in the conversion log and error list, while the optimizer continues with the next attachment. The original image is never removed or modified. Developers can adjust the safeguards with WordPress filters, but doing so should be based on the real limits of the hosting account.
+Media Library optimization starts with one WordPress attachment per request and may use two only after several fast batches.
+
+Slow or memory-heavy batches automatically return to one attachment.
+
+Short pauses are added between requests. Temporary HTTP 409, 429, 502, 503, and 504 responses use an increasing retry delay.
+
+Progress is saved after every attachment, so an interrupted optimization job can continue without rescanning the whole Media Library from the beginning.
+
+One WordPress attachment can contain:
+
+* The original image.
+* Multiple registered thumbnail sizes.
+
+Processing one attachment can therefore still convert several physical image files.
+
+Thumbnail regeneration always handles one attachment per request and pauses briefly before requesting the next one.
+
+Thumbnail scanning is lighter and uses batches of up to five attachments.
+
+If an image exceeds a safety limit, it is skipped and shown as a failed item with the reason in the conversion log and error list. Optimization continues with the next attachment.
+
+The original image is never removed or modified.
+
+Developers can adjust the safeguards with WordPress filters, but changes should reflect the actual limits of the hosting account.
 
 == Installation ==
 
-1. Install and activate PDEV Image Optimizer.
-2. Open **Tools > Image Optimizer > Settings** and review the Overview section.
-3. Follow the instruction next to every yellow or red check.
-4. Choose WebP or AVIF, source formats, and quality, then click **Save settings**.
-5. On Nginx, open **System status > Nginx configuration**, copy the generated blocks into the server configuration, and reload Nginx.
-6. Click **Test image delivery** in Overview. The result should confirm an `image/webp` or `image/avif` response.
-7. Open **Media library** and start optimization for existing images.
+1. Install and activate **PDEV Image Optimizer**.
+2. Open **Tools > Image Optimizer > Settings**.
+3. Review the Overview section and follow the instruction next to every yellow or red check.
+4. Choose WebP or AVIF as the output format.
+5. Select the source image formats you want to convert.
+6. Choose conversion quality.
+7. Configure automatic optimization and optional theme image optimization.
+8. Click **Save settings**.
+9. On Nginx, open **System status > Nginx configuration**, copy the generated configuration blocks to your server configuration, test it, and reload Nginx.
+10. Click **Test image delivery** in Overview.
+11. Confirm that the response is `image/webp` or `image/avif`.
+12. Open **Media library** and start optimization for existing images.
 
-Do not enable overlapping WebP/AVIF rewrite rules in more than one image plugin.
+Do not enable overlapping WebP or AVIF delivery rewrite rules in multiple image optimization plugins.
 
 == Frequently Asked Questions ==
 
+= Is PDEV Image Optimizer free? =
+
+Yes.
+
+Every feature is available for free. There is no PRO version, paid feature unlock, image quota, subscription, or limited free plan.
+
+= Does the plugin upload my images to an external service? =
+
+No.
+
+Images are converted locally on your WordPress server using Imagick or GD.
+
+PDEV Image Optimizer has no image optimization API, cloud conversion service, telemetry endpoint, or analytics endpoint.
+
+Cloudflare is contacted only when an administrator explicitly configures the optional Cloudflare integration or runs its compatibility test.
+
 = Are original images deleted or replaced? =
 
-No. The original files stay in place. PDEV Image Optimizer writes a separate sidecar file next to every converted source and WordPress continues to use the original URL.
+No.
 
-= Why do I see WebP or AVIF files on disk but the website still sends JPEG or PNG? =
+Original files remain untouched.
 
-Conversion works, but delivery rules do not. On Apache/LiteSpeed, check that `.htaccess`, `mod_rewrite`, `mod_mime`, `mod_headers`, and `AllowOverride` are available. On Nginx, install the generated configuration and reload the server.
+PDEV Image Optimizer creates a separate optimized sidecar next to each converted source image. WordPress continues using the original image URL.
+
+= Does it optimize existing WordPress images? =
+
+Yes.
+
+The **Media library** optimization tool processes existing image attachments together with their registered WordPress thumbnail sizes.
+
+Work is divided into small restartable requests.
+
+A failed, oversized, or resource-intensive image is logged and skipped without stopping the remaining optimization job.
+
+= Does it optimize new uploads automatically? =
+
+Yes.
+
+Automatic optimization can be enabled for newly uploaded images and the WordPress thumbnails generated from them.
+
+= Does it support WebP? =
+
+Yes.
+
+WebP can be generated when the installed Imagick or GD library supports WebP encoding.
+
+= Does it support AVIF? =
+
+Yes, when the installed Imagick or GD build supports AVIF encoding.
+
+Many servers support WebP but were compiled without AVIF support.
+
+PDEV Image Optimizer cannot add AVIF support to PHP itself. If AVIF is unavailable, the PHP image library installed by your hosting provider must support it.
+
+= Why do I see WebP or AVIF files on disk but my website still sends JPEG or PNG? =
+
+Image conversion and image delivery are separate operations.
+
+If optimized files exist but visitors still receive JPEG or PNG, conversion is working but the required web-server delivery rules are not.
+
+On Apache or LiteSpeed, check:
+
+* `.htaccess`.
+* `mod_rewrite`.
+* `mod_mime`.
+* `mod_headers`.
+* `AllowOverride`.
+
+On Nginx, install the generated configuration and reload the server.
+
 Also clear page, server, CDN, and browser caches before testing again.
 
-= Why is AVIF unavailable? =
+= Which image library is used? =
 
-Your installed Imagick and GD builds decide which output formats are available.
-Many servers support WebP but were compiled without AVIF support. The plugin cannot add AVIF support to PHP; the hosting provider must enable it.
+Imagick is preferred when it supports the selected output format.
 
-= Which library is used? =
+GD is used as a fallback.
 
-Imagick is preferred when it supports the selected output format. GD is used as a fallback. The detailed System status report shows both libraries, versions, format support, and resource limits.
+The detailed **System status** report shows both libraries, their versions, supported image formats, and applicable resource limits.
 
-= How can I test delivery? =
+= How can I check whether WebP or AVIF is really being delivered? =
 
-Open **Settings > Overview** and click **Test image delivery**. PDEV Image Optimizer creates temporary local test files, requests the original URL with the selected format in the `Accept` header, verifies the response, and removes the files immediately. A successful result confirms an `image/webp` or `image/avif` response. The last result remains visible until conversion or delivery settings change.
+Open **Settings > Overview** and click **Test image delivery**.
 
-You can also verify a real image in browser developer tools. Select its request in the Network panel and inspect `Content-Type`. The URL may still end in `.jpg` while the response type is `image/webp` or `image/avif`; that is expected.
+PDEV Image Optimizer creates temporary local test files, requests the original URL with the selected format in the `Accept` header, verifies the response, and immediately removes the test files.
 
-= Does it convert existing images and thumbnails? =
+A successful result confirms an `image/webp` or `image/avif` response.
 
-Yes. **Media library** processes the original attachment and all registered WordPress image sizes. Work is split into small restartable requests. One failed or oversized image is logged and skipped without stopping the remaining batch.
+The latest result remains visible until conversion or delivery settings change.
+
+You can also verify a real image using your browser developer tools:
+
+1. Open the **Network** panel.
+2. Select an image request.
+3. Check the response `Content-Type`.
+
+The URL may still end in `.jpg` while the response type is `image/webp` or `image/avif`. This is expected.
+
+= Why does the image URL still end in .jpg or .png? =
+
+This is intentional.
+
+PDEV Image Optimizer keeps existing WordPress URLs unchanged.
+
+The web server serves the optimized WebP or AVIF sidecar transparently when the browser supports it.
+
+This avoids replacing URLs stored in WordPress content, metadata, themes, or plugins.
 
 = Why was an image skipped because of a resource or safety limit? =
 
-The compressed file size does not show how much memory is needed after decoding.
-PDEV Image Optimizer skips sources larger than 64 MB, wider or taller than 16,384 pixels, or containing more than 25 megapixels. GD and Imagick also have separate memory, time, disk, and thread safeguards described in **Hosting resource protection and image limits** above. The skipped attachment remains unchanged and is listed as an error so it can be reviewed instead of silently exhausting the server.
+The compressed file size does not indicate how much memory an image requires after decoding.
+
+PDEV Image Optimizer skips sources:
+
+* Larger than 64 MB.
+* Wider or taller than 16,384 pixels.
+* Larger than 25 megapixels.
+
+GD and Imagick also have separate memory, time, disk, and thread safeguards described in **Hosting resource protection and image limits**.
+
+A skipped attachment remains unchanged and is listed as an error instead of silently exhausting server resources.
 
 = What are Thumbnail tools for? =
 
-They scan the Media Library for missing registered thumbnail files and obsolete files associated with image sizes that are no longer registered. They can create missing sizes or fully regenerate thumbnails. Thumbnail regeneration itself does not create WebP or AVIF files; run Media Library optimization afterward.
+Thumbnail tools scan the Media Library for:
 
-= Can it optimize images stored in my theme? =
+* Missing registered WordPress thumbnail files.
+* Obsolete files associated with image sizes that are no longer registered.
 
-Yes. Enable active theme images in Settings. The theme directory must be readable and writable, and the web-server delivery rules must also cover that directory.
-Development directories such as `node_modules`, `vendor`, `.git`, and `.svn` are excluded from scanning.
+They can create missing image sizes or fully regenerate thumbnails.
+
+Thumbnail regeneration itself does not create WebP or AVIF files. Run Media Library optimization afterward.
+
+= Can it optimize images stored in my WordPress theme? =
+
+Yes.
+
+Enable active theme image optimization in Settings.
+
+The active theme directory must be readable and writable, and the web-server delivery rules must also cover that directory.
+
+Development directories including the following are excluded from scanning:
+
+* `node_modules`
+* `vendor`
+* `.git`
+* `.svn`
 
 = Are animated GIF files supported? =
 
-Animated GIF files are detected and skipped so animation is not replaced by a static image. A non-animated GIF can be converted when GIF is selected.
+Animated GIF files are detected and skipped so animation is not replaced with a static image.
 
-= Does the plugin use extra disk space? =
+A non-animated GIF can be converted when GIF is selected as a source format.
 
-Yes. Original files are preserved and optimized sidecars are added next to them.
-The Storage savings card shows sidecar disk usage and estimates the smaller transfer size visitors may receive.
+= Does the plugin use additional disk space? =
+
+Yes.
+
+Original files are preserved and optimized WebP or AVIF sidecars are stored next to them.
+
+The **Storage savings** card shows the disk space used by optimized sidecars and estimates the smaller transfer size visitors may receive.
+
+= Can I remove generated WebP and AVIF files? =
+
+Yes.
+
+**Optimized file cleanup** can scan PDEV-generated optimized files before deleting anything.
+
+You can choose to remove:
+
+* Obsolete generated files.
+* All PDEV-generated optimized files.
+
+The cleanup previews the number and size of files before deletion.
+
+Only files whose name and location identify them as PDEV-generated are removed, for example `image.jpg.pio.webp`. A real source extension must precede `.pio.`, and the file must sit inside the uploads or active theme folder, so a file you happened to name `something.pio.webp` is always left alone.
 
 = What is removed when I uninstall the plugin? =
 
-Uninstalling removes the plugin options, the generated-file registry table, the plugin error log, and the `.htaccess` delivery rules. The generated `.pio.webp` and `.pio.avif` files are kept on disk by default. To remove them too, either run **Optimized file cleanup** and choose **Scan all generated files** before uninstalling, or enable **Delete generated files on uninstall** in the plugin settings. On very large sites the uninstall-time deletion is a time-limited best effort and some files may remain.
+Uninstalling removes:
+
+* Plugin options.
+* The generated-file registry table.
+* The plugin error log.
+* Managed `.htaccess` delivery rules.
+
+Generated `.pio.webp` and `.pio.avif` files remain on disk by default.
+
+To remove them as well:
+
+* Run **Optimized file cleanup** and choose **Scan all generated files** before uninstalling, or
+* Enable **Delete generated files on uninstall** in the plugin settings.
+
+On very large sites, uninstall-time deletion is a time-limited best effort and some generated files may remain.
+
+Original images are never removed.
 
 = Does it work with Cloudflare? =
 
-Local conversion and origin delivery work without connecting an API. Without a confirmed shared-cache rule, PDEV Image Optimizer uses private-cache protection so Cloudflare does not cache the wrong format for a shared image URL.
+Yes.
 
-The optional Cloudflare tab can configure a Free-compatible Cache Rule, test delivery, and purge cache. Automatic rule creation requires a zone-scoped token with **Cache Settings: Edit** and **Cache Purge: Purge**.
-The standard Cloudflare WordPress token preset supports purge but does not include Cache Settings: Edit.
+Local conversion and origin delivery work without a Cloudflare API connection.
+
+Without a confirmed shared-cache rule, PDEV Image Optimizer uses private-cache protection so Cloudflare does not cache the wrong image format for a shared original URL.
+
+The optional Cloudflare integration can:
+
+* Configure a Free-compatible Cache Rule.
+* Test image delivery.
+* Purge cache.
+
+Automatic Cache Rule creation requires a zone-scoped API token with:
+
+* **Cache Settings: Edit**
+* **Cache Purge: Purge**
+
+The standard Cloudflare WordPress token preset supports cache purge but does not include **Cache Settings: Edit**.
 
 Credentials can optionally be defined in `wp-config.php`:
 
@@ -213,44 +497,119 @@ Credentials can optionally be defined in `wp-config.php`:
 
 = Does the plugin send images or usage statistics anywhere? =
 
-No. Images are converted locally. The plugin has no telemetry or analytics endpoint. Cloudflare is contacted only when an administrator explicitly provides credentials or runs the compatibility test. The Ko-fi page opens only after the user clicks its link.
+No.
+
+Images are converted locally.
+
+PDEV Image Optimizer has no telemetry or analytics endpoint.
+
+Cloudflare is contacted only when an administrator explicitly provides credentials or runs the compatibility test.
+
+The Ko-fi page is opened only after the user clicks its link.
 
 = What is included in the system report? =
 
-The report includes WordPress, PHP, web-server, Imagick, GD, plugin settings, delivery status, writable-directory checks, Cloudflare status, optimization statistics, the last live delivery test, conflicts, thumbnail status, and recent plugin errors. Site URLs, credentials, personal data, media content, and full server paths are excluded.
+The system report includes:
+
+* WordPress information.
+* PHP information.
+* Web-server information.
+* Imagick status.
+* GD status.
+* Plugin settings.
+* Image delivery status.
+* Writable-directory checks.
+* Cloudflare status.
+* Optimization statistics.
+* The latest live delivery test.
+* Detected conflicts.
+* Thumbnail status.
+* Recent plugin errors.
+
+The report excludes:
+
+* Site URLs.
+* Credentials.
+* Personal data.
+* Media content.
+* Full server paths.
 
 = How long are plugin errors stored? =
 
-Only errors from the last 24 hours are shown and included, with an additional maximum of 50 entries. Paths, URLs, email addresses, and image names are redacted from the support report. The log is removed when the plugin is uninstalled.
+Only errors from the last 24 hours are shown and included in the report, with an additional maximum of 50 entries.
+
+Paths, URLs, email addresses, and image names are redacted from the support report.
+
+The log is removed when the plugin is uninstalled.
+
+= Can I use WP-CLI? =
+
+Yes. Every bulk operation is available through the `wp pdevio` command:
+
+* `wp pdevio optimize [--force] [--attachments-only] [--theme-only]` - convert the Media Library, plus the active theme images when that option is enabled. `--force` re-optimizes every image from the start. This command uses the same lock as the admin screen, so a command-line run and a browser run never process the same images at once.
+* `wp pdevio convert <id>... [--force]` - convert one or more attachments by ID.
+* `wp pdevio cleanup [--all] [--dry-run] [--yes]` - preview and delete generated optimized files. `--all` also removes current-format files, `--dry-run` only reports, `--yes` skips the confirmation prompt.
+* `wp pdevio status` - show the output format, encoder, optimization speed, optimized and pending counts, delivery-rule status, and the last delivery test.
+* `wp pdevio test-delivery` - run the live HTTP delivery test.
+* `wp pdevio set [--format=<webp|avif>] [--speed=<conservative|balanced|fast>]` - change the output format or optimization speed, exactly like the Settings screen. Run without options to print the current values.
 
 = Is there a PRO version? =
 
-No. Every feature is free and the plugin will remain free.
+No.
+
+Every feature is free and the plugin will remain free.
 
 == External services ==
 
-Cloudflare integration is optional. When configured, PDEV Image Optimizer sends the Zone ID and API token to Cloudflare to manage its own Cache Rule and purge the selected zone.
-The compatibility test requests one public Media Library image with different `Accept` headers and stores only technical response information. Images are not uploaded to Cloudflare by this plugin.
+PDEV Image Optimizer does not use an external service for image conversion.
+
+Cloudflare integration is optional.
+
+When configured, PDEV Image Optimizer sends the configured Zone ID and API token to Cloudflare to manage its own Cache Rule and purge the selected zone.
+
+The compatibility test requests one public Media Library image using different `Accept` headers and stores only technical response information.
+
+Images are not uploaded to Cloudflare by this plugin.
 
 Cloudflare information: [Terms](https://www.cloudflare.com/website-terms/) and [Privacy Policy](https://www.cloudflare.com/privacypolicy/).
 
 == Screenshots ==
 
-1. Simple conversion settings for format, sources, automatic conversion, theme images, and quality.
-2. Restartable Media Library optimization with live progress and error counts.
-3. Thumbnail scan and regeneration tools.
-4. Optional Cloudflare connection, compatibility test, and cache actions.
-5. Privacy-safe System status report covering WordPress, PHP, server, Imagick, GD, delivery, and recent plugin errors.
+1. WebP and AVIF optimization settings - choose output format, source formats, conversion quality, automatic optimization, and optional theme image processing.
+2. Bulk Media Library optimization - convert existing WordPress images and thumbnails with restartable progress and visible error reporting.
+3. Thumbnail tools - find missing or obsolete WordPress image sizes and regenerate thumbnails when needed.
+4. Cloudflare integration - configure optional cache compatibility, test delivery, and purge cache.
+5. System status and diagnostics - inspect WordPress, PHP, server, Imagick, GD, WebP/AVIF support, image delivery, and recent plugin errors.
 
 == Support ==
 
-Support is provided **only through the official support forum for this plugin on WordPress.org**: [PDEV Image Optimizer support forum](https://wordpress.org/support/plugin/pdev-image-optimizer/).
+Support is provided **only through the official WordPress.org support forum for PDEV Image Optimizer**:
 
-Support is not provided by email, through the author's website, Ko-fi, social media, private messages, or any other channel. Please use the WordPress.org forum so questions and solutions remain public and useful to other users.
+[PDEV Image Optimizer support forum](https://wordpress.org/support/plugin/pdev-image-optimizer/)
 
-Before opening a topic, check **Tools > Image Optimizer > System status**, then copy the report or export its JSON file and include the relevant details in your forum post. The report is designed to omit URLs, credentials, personal data, full server paths, and media content.
+Support is not provided by email, through the author's website, Ko-fi, social media, private messages, or any other channel.
+
+Please use the WordPress.org forum so questions and solutions remain public and useful to other users.
+
+Before opening a support topic:
+
+1. Open **Tools > Image Optimizer > System status**.
+2. Review the detected configuration issues.
+3. Copy the system report or export its JSON file.
+4. Include the relevant diagnostic information in your forum post.
+
+The support report is designed to omit URLs, credentials, personal data, full server paths, and media content.
 
 == Changelog ==
+
+= 1.4.0 =
+
+* [New] WP-CLI support. Run bulk optimization, targeted conversion, generated-file cleanup, the live delivery test, and format or speed changes from the command line with `wp pdevio` (`optimize`, `convert`, `cleanup`, `status`, `test-delivery`, `set`). The `optimize` command shares the same lock as the admin screen, so a command-line run and a browser run never process the same images at once.
+* [New] Optimization speed setting (Conservative, Balanced, Fast) on the Settings screen. Bulk optimization now grows to larger batches with shorter pauses while the server keeps up, and still drops back to one image per request the moment a batch runs long or memory gets tight. Balanced is the new default. Shared hosting that sees timeouts can switch to Conservative; a VPS or dedicated server can use Fast. Filters `pdev_image_optimizer_max_batch_limit` and `pdev_image_optimizer_min_cooldown_ms` tune the ceilings further.
+* [New] "Force optimize all" button on the Media Library screen re-optimizes every image from the start, next to the normal button that resumes where it left off. A "Stop optimization" button pauses a run with its progress saved; the button then reads "Continue optimization".
+* [Changed] The main plugin screen is now a short summary: one line confirming that optimized images are being served, or only the checks that still need attention. The full diagnostic Overview moved to the top of the System status screen. When the live delivery test confirms visitors receive the optimized images, the summary is shown in green and a leftover competing rewrite rule from another plugin is treated as optional cleanup rather than a warning; the note about it now lives on System status.
+* [Changed] Removed the database table that tracked generated files. A generated WebP or AVIF file is now identified only by its exact name (`image.jpg.pio.webp`) and its location inside the uploads or active theme folder. Cleanup and uninstall never remove a file unless a real source extension precedes `.pio.` in its name and it sits in a managed folder, so a file you happened to name `something.pio.webp` is always left alone. The old table is dropped automatically on update. New filter `pdev_image_optimizer_generated_roots` adds folders to the scan for sites that store media elsewhere.
+* [Changed] Overwriting a generated file no longer depends on a database record. Any file at the reserved `.pio.webp` or `.pio.avif` path derived from a real source image is treated as PDEV's own and refreshed normally.
 
 = 1.3.2 =
 
@@ -278,6 +637,9 @@ Before opening a topic, check **Tools > Image Optimizer > System status**, then 
 * [Release] First public build.
 
 == Upgrade Notice ==
+
+= 1.4.0 =
+Adds WP-CLI support (`wp pdevio`), an Optimization speed setting for faster bulk conversion, "Force optimize all" and "Stop" buttons on the Media Library screen, and a clearer main screen. The internal table that tracked generated files is removed and dropped automatically; generated files are now recognised by name and location.
 
 = 1.3.2 =
 Fixes an HTTP 409 failure during AVIF bulk optimization, a "cache resources exhausted" failure on large photos, and a "reserved optimized-image name" failure after moving or migrating a site. A competing rewrite rule from another plugin now warns instead of disabling PDEV delivery.
