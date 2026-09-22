@@ -5,11 +5,11 @@ Tags: image optimizer, image optimization, webp, avif, image compression
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.4.0
+Stable tag: 1.4.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Speed up WordPress image delivery with local WebP and AVIF optimization. Free, unlimited, with no cloud service, account, subscription, or PRO version.
+Speed up WordPress image delivery with local WebP and AVIF optimization. Free, private, unlimited, with no subscription or PRO version.
 
 == Description ==
 
@@ -546,7 +546,7 @@ The log is removed when the plugin is uninstalled.
 
 Yes. Every bulk operation is available through the `wp pdevio` command:
 
-* `wp pdevio optimize [--force] [--attachments-only] [--theme-only]` - convert the Media Library, plus the active theme images when that option is enabled. `--force` re-optimizes every image from the start. This command uses the same lock as the admin screen, so a command-line run and a browser run never process the same images at once.
+* `wp pdevio optimize [--force] [--attachments-only] [--theme-only]` - convert the Media Library, plus the active theme images when that option is enabled. `--force` re-optimizes every image from the start. Image operations in CLI and the admin screen share a MySQL/MariaDB connection lock. The database must support `GET_LOCK` on one server; an unavailable lock stops the operation. The lock is released when the operation finishes or its database connection closes.
 * `wp pdevio convert <id>... [--force]` - convert one or more attachments by ID.
 * `wp pdevio cleanup [--all] [--dry-run] [--yes]` - preview and delete generated optimized files. `--all` also removes current-format files, `--dry-run` only reports, `--yes` skips the confirmation prompt.
 * `wp pdevio status` - show the output format, encoder, optimization speed, optimized and pending counts, delivery-rule status, and the last delivery test.
@@ -602,6 +602,17 @@ The support report is designed to omit URLs, credentials, personal data, full se
 
 == Changelog ==
 
+= 1.4.1 =
+
+* [Fixed] Retried bulk starts retain their run identity and checkpoints; the last completed response can be replayed after a lost connection.
+* [Fixed] Image operations and settings changes share a connection-scoped database lock, including CLI, retries, thumbnail regeneration and cleanup.
+* [Fixed] Cleanup invalidates optimization state before deleting current variants, including interrupted or partially completed batches.
+* [Fixed] Theme image conversion persists crash markers and per-image results so resumed batches skip repeatedly crashing files.
+* [Fixed] Distribution builds reject output paths that would delete plugin sources or traverse directory links.
+* [Fixed] Apache cache headers now match generated .pio.webp and .pio.avif files.
+* [Fixed] Re-conversion removes an older optimized variant when the new result is not smaller than the source; failed removal is reported as an error.
+* [Fixed] The Cloudflare delivery test finds current sidecar names and validates both HTTP statuses, image MIME types and Vary: Accept headers.
+
 = 1.4.0 =
 
 * [New] WP-CLI support. Run bulk optimization, targeted conversion, generated-file cleanup, the live delivery test, and format or speed changes from the command line with `wp pdevio` (`optimize`, `convert`, `cleanup`, `status`, `test-delivery`, `set`). The `optimize` command shares the same lock as the admin screen, so a command-line run and a browser run never process the same images at once.
@@ -637,6 +648,9 @@ The support report is designed to omit URLs, credentials, personal data, full se
 * [Release] First public build.
 
 == Upgrade Notice ==
+
+= 1.4.1 =
+Fixes interrupted and retried optimization, concurrent image operations, cleanup recovery, stale optimized variants and delivery checks. Requires MySQL/MariaDB GET_LOCK support on one database server. Save plugin settings after updating to refresh Apache/LiteSpeed rules.
 
 = 1.4.0 =
 Adds WP-CLI support (`wp pdevio`), an Optimization speed setting for faster bulk conversion, "Force optimize all" and "Stop" buttons on the Media Library screen, and a clearer main screen. The internal table that tracked generated files is removed and dropped automatically; generated files are now recognised by name and location.

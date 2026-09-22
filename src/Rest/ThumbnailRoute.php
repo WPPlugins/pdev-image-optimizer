@@ -71,7 +71,15 @@ final class ThumbnailRoute {
 		);
 	}
 
-	public function processBatch( WP_REST_Request $request ): WP_REST_Response {
+	public function processBatch( WP_REST_Request $request ): WP_REST_Response|\WP_Error {
+		try {
+			return \PDEV\ImageOptimizer\Optimization\OperationLock::run( fn(): WP_REST_Response => $this->runBatch( $request ) );
+		} catch ( \RuntimeException $exception ) {
+			return new \WP_Error( 'pdev_image_operation_busy', $exception->getMessage(), array( 'status' => 409 ) );
+		}
+	}
+
+	private function runBatch( WP_REST_Request $request ): WP_REST_Response {
 		$mode            = sanitize_key( (string) $request->get_param( 'mode' ) );
 		$offset          = absint( $request->get_param( 'offset' ) );
 		$requested_limit = $request->get_param( 'limit' );

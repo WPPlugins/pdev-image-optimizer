@@ -110,8 +110,15 @@ final class Page {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( esc_html__( 'You are not allowed to manage these settings.', 'pdev-image-optimizer' ), '', array( 'response' => 403 ) );
 		}
-
 		check_admin_referer( 'pdev_image_optimizer_save_settings' );
+		try {
+			\PDEV\ImageOptimizer\Optimization\OperationLock::run( fn() => $this->persistSettings() );
+		} catch ( \RuntimeException $exception ) {
+			wp_die( esc_html( $exception->getMessage() ), '', array( 'response' => 409, 'back_link' => true ) );
+		}
+	}
+
+	private function persistSettings(): void {
 		$input = isset( $_POST['settings'] ) && is_array( $_POST['settings'] )
 			? map_deep( wp_unslash( $_POST['settings'] ), 'sanitize_text_field' )
 			: array();

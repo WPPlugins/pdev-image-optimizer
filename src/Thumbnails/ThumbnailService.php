@@ -5,6 +5,7 @@ namespace PDEV\ImageOptimizer\Thumbnails;
 use PDEV\ImageOptimizer\Conversion\Converter;
 use PDEV\ImageOptimizer\Diagnostics\ErrorLog;
 use PDEV\ImageOptimizer\Settings;
+use PDEV\ImageOptimizer\Optimization\OperationLock;
 use RuntimeException;
 use Throwable;
 
@@ -106,6 +107,10 @@ final class ThumbnailService {
 	 * }
 	 */
 	public function process( int $attachment_id, string $mode ): array {
+		return OperationLock::run( fn(): array => $this->processImage( $attachment_id, $mode ) );
+	}
+
+	private function processImage( int $attachment_id, string $mode ): array {
 		$this->ensureImageFunctions();
 
 		$before = $this->inspect( $attachment_id );

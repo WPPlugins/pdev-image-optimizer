@@ -26,7 +26,6 @@ final class CleanupJob {
 			'skipped'              => 0,
 			'errors'               => array(),
 			'candidate_paths'      => array(),
-			'invalidate_on_finish' => false,
 			'created_at_utc'       => gmdate( 'c' ),
 		);
 		$this->save( $state );

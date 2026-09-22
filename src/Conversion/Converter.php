@@ -6,6 +6,7 @@ use PDEV\ImageOptimizer\Filesystem;
 use PDEV\ImageOptimizer\Diagnostics\ErrorLog;
 use PDEV\ImageOptimizer\Settings;
 use PDEV\ImageOptimizer\Storage\StorageStats;
+use PDEV\ImageOptimizer\Optimization\OperationLock;
 use RuntimeException;
 use Throwable;
 
@@ -27,7 +28,12 @@ final class Converter {
 			return $metadata;
 		}
 
-		$this->convertAttachment( $attachment_id, false, $metadata );
+		try {
+			$this->convertAttachment( $attachment_id, false, $metadata );
+		} catch ( RuntimeException $exception ) {
+			delete_post_meta( $attachment_id, Settings::ATTACHMENT_SIGNATURE_META );
+			update_option( Settings::REOPTIMIZE_OPTION, true, false );
+		}
 
 		return $metadata;
 	}
@@ -42,6 +48,10 @@ final class Converter {
 
 	/** @return array{files:int,converted:int,skipped:int,errors:string[],storage:array<string,int>} */
 	public function convertAttachment( int $attachment_id, bool $force = false, ?array $metadata = null ): array {
+		return OperationLock::run( fn(): array => $this->convertAttachmentFiles( $attachment_id, $force, $metadata ) );
+	}
+
+	private function convertAttachmentFiles( int $attachment_id, bool $force, ?array $metadata ): array {
 		$result          = array(
 			'files'     => 0,
 			'converted' => 0,
@@ -68,6 +78,7 @@ final class Converter {
 				}
 			}
 		}
+		OperationLock::assertOwned();
 		$result['storage'] = StorageStats::measurePaths( $measured_paths, $converted_paths );
 
 		if ( 0 === $result['files'] ) {
@@ -84,6 +95,10 @@ final class Converter {
 	}
 
 	public function convertFile( string $source, bool $force = false ): bool {
+		return OperationLock::run( fn(): bool => $this->convertSource( $source, $force ) );
+	}
+
+	private function convertSource( string $source, bool $force ): bool {
 		$settings   = Settings::get();
 		$filesystem = Filesystem::instance();
 		$extension  = strtolower( pathinfo( $source, PATHINFO_EXTENSION ) );
@@ -134,12 +149,16 @@ final class Converter {
 
 		try {
 			$driver->convert( $source, $temp, $format, $quality );
+			OperationLock::assertOwned();
 
 			if ( ! $filesystem->is_file( $temp ) || 0 === $filesystem->size( $temp ) ) {
 				throw new RuntimeException( esc_html__( 'The converted file is empty.', 'pdev-image-optimizer' ) );
 			}
 
 			if ( $filesystem->size( $temp ) >= $filesystem->size( $source ) ) {
+				if ( $filesystem->is_file( $output ) && ! $filesystem->delete( $output ) ) {
+					throw new RuntimeException( esc_html__( 'The previous converted file could not be removed.', 'pdev-image-optimizer' ) );
+				}
 				$filesystem->delete( $temp );
 				return false;
 			}
@@ -177,6 +196,19 @@ final class Converter {
 	 * file merely named `something.pio.webp` is never touched.
 	 */
 	public function deleteSidecars( string $path ): string {
+		$token = OperationLock::acquire();
+		if ( false === $token ) {
+			// WordPress owns source deletion; orphaned outputs can be cleaned up later.
+			return $path;
+		}
+		try {
+			return $this->removeSidecars( $path );
+		} finally {
+			OperationLock::release( $token );
+		}
+	}
+
+	private function removeSidecars( string $path ): string {
 		$normalized = wp_normalize_path( (string) $path );
 		$extension  = strtolower( pathinfo( $normalized, PATHINFO_EXTENSION ) );
 		if ( ! in_array( $extension, array( 'jpg', 'jpeg', 'png', 'gif', 'webp' ), true ) ) {

@@ -141,6 +141,5 @@ final class Settings {
 
 	public static function resetOptimizationJob(): void {
 		delete_option( self::OPTIMIZATION_JOB_OPTION );
-		delete_option( self::OPTIMIZATION_LOCK_OPTION );
 	}
 }

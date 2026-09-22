@@ -6,19 +6,10 @@ use PDEV\ImageOptimizer\Settings;
 
 final class OptimizationJob {
 
-	/*
-	 * A held lock is treated as stale after this many seconds without a refresh.
-	 * The running batch calls refreshLock() before every attachment, so a live
-	 * request keeps it fresh; a request the web server killed mid-batch (common
-	 * on LiteSpeed when the browser tab is closed or reloaded) stops refreshing
-	 * and the lock is reclaimable within this window instead of blocking every
-	 * retry for a minute and a half.
-	 */
-	private const LOCK_TTL_SECONDS = 45;
-
 	/** @return array<string,mixed> */
-	public function start( int $total, int $max_attachment_id ): array {
+	public function start( int $total, int $max_attachment_id, string $run_id = '' ): array {
 		$state = array(
+			'run_id'            => '' !== $run_id ? $run_id : wp_generate_uuid4(),
 			'signature'         => Settings::optimizationSignature(),
 			'active'            => true,
 			'total'             => max( 0, $total ),
@@ -38,6 +29,7 @@ final class OptimizationJob {
 		);
 
 		$this->save( $state );
+		set_transient( 'pdevio_run_' . hash( 'sha256', $state['run_id'] ), true, DAY_IN_SECONDS );
 
 		return $state;
 	}
@@ -66,47 +58,39 @@ final class OptimizationJob {
 		update_option( Settings::OPTIMIZATION_JOB_OPTION, $state, false );
 	}
 
-	public function finish(): void {
-		delete_option( Settings::OPTIMIZATION_JOB_OPTION );
+	public function completedResponse( string $run_id ): ?array {
+		$state = get_option( Settings::OPTIMIZATION_JOB_OPTION, array() );
+		return is_array( $state ) && ( $state['run_id'] ?? '' ) === $run_id
+			&& ( $state['signature'] ?? '' ) === Settings::optimizationSignature()
+			&& empty( $state['active'] ) && is_array( $state['response'] ?? null )
+			? $state['response'] : null;
+	}
+
+	public function wasStarted( string $run_id ): bool {
+		return false !== get_transient( 'pdevio_run_' . hash( 'sha256', $run_id ) );
+	}
+
+	public function finish( array $response = array() ): void {
+		$state = $this->current();
+		if ( null === $state || array() === $response ) {
+			delete_option( Settings::OPTIMIZATION_JOB_OPTION );
+			return;
+		}
+		$state['active'] = false;
+		$state['response'] = $response;
+		update_option( Settings::OPTIMIZATION_JOB_OPTION, $state, false );
 	}
 
 	public function acquireLock(): string|false {
-		$token = wp_generate_uuid4();
-		$value = array(
-			'token'      => $token,
-			'created_at' => time(),
-		);
-
-		if ( add_option( Settings::OPTIMIZATION_LOCK_OPTION, $value, '', false ) ) {
-			return $token;
-		}
-
-		$current = get_option( Settings::OPTIMIZATION_LOCK_OPTION, array() );
-		$created = is_array( $current ) ? absint( $current['created_at'] ?? 0 ) : 0;
-		if ( 0 < $created && time() - $created <= self::LOCK_TTL_SECONDS ) {
-			return false;
-		}
-
-		delete_option( Settings::OPTIMIZATION_LOCK_OPTION );
-
-		return add_option( Settings::OPTIMIZATION_LOCK_OPTION, $value, '', false ) ? $token : false;
+		return OperationLock::acquire();
 	}
 
 	public function releaseLock( string $token ): void {
-		$current = get_option( Settings::OPTIMIZATION_LOCK_OPTION, array() );
-		if ( is_array( $current ) && hash_equals( $token, (string) ( $current['token'] ?? '' ) ) ) {
-			delete_option( Settings::OPTIMIZATION_LOCK_OPTION );
-		}
+		OperationLock::release( $token );
 	}
 
 	public function refreshLock( string $token ): void {
-		$current = get_option( Settings::OPTIMIZATION_LOCK_OPTION, array() );
-		if ( ! is_array( $current ) || ! hash_equals( $token, (string) ( $current['token'] ?? '' ) ) ) {
-			return;
-		}
-
-		$current['created_at'] = time();
-		update_option( Settings::OPTIMIZATION_LOCK_OPTION, $current, false );
+		OperationLock::assertOwned( $token );
 	}
 
 	/** @param array<string,mixed> $state
@@ -114,6 +98,7 @@ final class OptimizationJob {
 	 */
 	private function sanitize( array $state ): array {
 		return array(
+			'run_id'            => sanitize_text_field( (string) ( $state['run_id'] ?? '' ) ),
 			'signature'         => sanitize_text_field( (string) ( $state['signature'] ?? '' ) ),
 			'active'            => ! empty( $state['active'] ),
 			'total'             => absint( $state['total'] ?? 0 ),

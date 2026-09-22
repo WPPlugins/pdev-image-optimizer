@@ -135,11 +135,13 @@
 		let currentFailures = [];
 		let newRun = false;
 		let forceAllRun = false;
+		let runId = '';
 		let activeJob = false;
 		let cooldownMs = 1000;
 		let transientFailures = 0;
 		let lockRetries = 0;
 		let running = false;
+		let retrying = false;
 		let stopRequested = false;
 		let startLabel = start.textContent;
 
@@ -150,8 +152,8 @@
 			start.disabled = running || empty;
 			start.textContent = activeJob ? 'Continue optimization' : startLabel;
 			if (stopButton) {
-				stopButton.hidden = !running;
-				stopButton.disabled = !running || stopRequested;
+				stopButton.hidden = !running || retrying;
+				stopButton.disabled = !running || retrying || stopRequested;
 			}
 			if (forceAll) {
 				// Available once at least one image is optimized and no run is
@@ -308,8 +310,10 @@
 				body: body ? JSON.stringify(body) : undefined,
 			});
 			if (!response.ok) {
-				const error = new Error(`HTTP ${response.status}`);
+				const details = await response.json().catch(() => ({}));
+				const error = new Error(details.message || `HTTP ${response.status}`);
 				error.status = response.status;
+				error.code = details.code;
 				throw error;
 			}
 			return response.json();
@@ -372,6 +376,7 @@
 				const result = await request('POST', {
 					new_run: newRun,
 					force_all: forceAllRun,
+					run_id: runId,
 				});
 				// Only clear the one-shot flags once a batch has actually landed,
 				// so a 409/transient retry still re-sends them.
@@ -443,11 +448,8 @@
 				const status = Number(error?.status || 0);
 				const jobRunning = activeJob || running;
 
-				// HTTP 409 means another batch still holds the optimization lock.
-				// That lock always clears within its server-side TTL (about 90 s),
-				// so keep polling on a fixed interval well past that before giving
-				// up, instead of counting it against the short 5xx retry budget.
-				if (status === 409 && lockRetries < 15) {
+				// Retry a busy worker, but never restart a replaced run.
+				if (status === 409 && error.code !== 'pdev_run_replaced' && lockRetries < 15) {
 					lockRetries += 1;
 					appendLog(
 						`Another optimization batch is still finishing (HTTP 409). Waiting 8 s (attempt ${lockRetries} of 15).`,
@@ -501,6 +503,7 @@
 			transientFailures = 0;
 			lockRetries = 0;
 			if (newRun) {
+				runId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 				resetErrors();
 				log.innerHTML = '';
 			}
@@ -533,6 +536,7 @@
 			themeOptimized = result.theme.optimized;
 			themePending = result.theme.pending;
 			activeJob = Boolean(result.job?.active);
+			runId = result.job?.run_id || '';
 			cooldownMs = Number(result.job?.cooldown_ms ?? 1000);
 			renderFailures(result.failures);
 			renderStorage(result.storage);
@@ -540,11 +544,14 @@
 		};
 
 		const retryFailedImages = async () => {
-			if (!retryErrors || currentFailures.length === 0) {
+			if (running || !retryErrors || currentFailures.length === 0) {
 				return;
 			}
 
 			const queue = [...currentFailures];
+			running = true;
+			retrying = true;
+			updateControls();
 			start.disabled = true;
 			if (forceAll) {
 				forceAll.disabled = true;
@@ -587,6 +594,8 @@
 				appendError(message);
 				summary.textContent = window.pdevImageOptimizerAdmin.i18n.failed;
 			} finally {
+				running = false;
+				retrying = false;
 				render();
 				updateControls();
 				retryErrors.disabled = false;

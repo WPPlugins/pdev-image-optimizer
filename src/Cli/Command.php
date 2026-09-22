@@ -152,6 +152,14 @@ final class Command {
 	 * @param array<string,mixed> $assoc_args Flags.
 	 */
 	public function convert( array $args, array $assoc_args ): void {
+		try {
+			\PDEV\ImageOptimizer\Optimization\OperationLock::run( fn() => $this->convertSelected( $args, $assoc_args ) );
+		} catch ( \RuntimeException $exception ) {
+			WP_CLI::error( $exception->getMessage() );
+		}
+	}
+
+	private function convertSelected( array $args, array $assoc_args ): void {
 		$force     = (bool) Utils\get_flag_value( $assoc_args, 'force', false );
 		$converter = new Converter();
 		$converted = 0;
@@ -221,6 +229,14 @@ final class Command {
 	 * @param array<string,mixed> $assoc_args Flags.
 	 */
 	public function cleanup( array $args, array $assoc_args ): void {
+		try {
+			$this->runCleanup( $args, $assoc_args );
+		} catch ( \RuntimeException $exception ) {
+			WP_CLI::error( $exception->getMessage() );
+		}
+	}
+
+	private function runCleanup( array $args, array $assoc_args ): void {
 		unset( $args );
 
 		$all     = (bool) Utils\get_flag_value( $assoc_args, 'all', false );
@@ -417,6 +433,14 @@ final class Command {
 	 * @param array<string,mixed> $assoc_args Flags.
 	 */
 	public function set( array $args, array $assoc_args ): void {
+		try {
+			\PDEV\ImageOptimizer\Optimization\OperationLock::run( fn() => $this->setOptions( $args, $assoc_args ) );
+		} catch ( \RuntimeException $exception ) {
+			WP_CLI::error( $exception->getMessage() );
+		}
+	}
+
+	private function setOptions( array $args, array $assoc_args ): void {
 		unset( $args );
 
 		$format = (string) Utils\get_flag_value( $assoc_args, 'format', '' );

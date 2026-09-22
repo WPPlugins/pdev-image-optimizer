@@ -3,6 +3,7 @@
 namespace PDEV\ImageOptimizer\Cloudflare;
 
 use PDEV\ImageOptimizer\Conversion\AttachmentFiles;
+use PDEV\ImageOptimizer\Conversion\SidecarPath;
 use PDEV\ImageOptimizer\Settings;
 use WP_Error;
 use WP_Query;
@@ -108,9 +109,12 @@ final class CloudflareIntegration {
 		$original_type  = $this->contentType( $original );
 		$modern_vary    = (string) wp_remote_retrieve_header( $modern, 'vary' );
 		$original_vary  = (string) wp_remote_retrieve_header( $original, 'vary' );
-		$vary_accept    = str_contains( strtolower( $modern_vary . ',' . $original_vary ), 'accept' );
-		$modern_correct = $expected === $modern_type;
-		$original_ok    = '' !== $original_type && $expected !== $original_type;
+		$has_accept     = static fn( string $vary ): bool => in_array( 'accept', array_map( 'trim', explode( ',', strtolower( $vary ) ) ), true );
+		$vary_accept    = $has_accept( $modern_vary ) && $has_accept( $original_vary );
+		$modern_correct = 200 === wp_remote_retrieve_response_code( $modern ) && $expected === $modern_type;
+		$source_info    = wp_getimagesize( $sample['path'] );
+		$source_mime    = is_array( $source_info ) ? (string) ( $source_info['mime'] ?? '' ) : '';
+		$original_ok    = 200 === wp_remote_retrieve_response_code( $original ) && '' !== $source_mime && $source_mime === $original_type;
 		$success        = $modern_correct && $original_ok && $vary_accept;
 
 		return $this->saveTest(
@@ -230,7 +234,7 @@ final class CloudflareIntegration {
 		foreach ( $query->posts as $attachment_id ) {
 			foreach ( $files->get( (int) $attachment_id ) as $path ) {
 				$path = wp_normalize_path( $path );
-				if ( ! str_starts_with( $path, $base_dir ) || ! is_file( $path . '.' . $format ) ) {
+				if ( ! str_starts_with( $path, $base_dir ) || ! is_file( ( new SidecarPath() )->for( $path, $format ) ) ) {
 					continue;
 				}
 

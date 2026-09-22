@@ -64,6 +64,11 @@ final class BulkRoute {
 					'callback'            => array( $this, 'convertBatch' ),
 					'permission_callback' => array( $this, 'canManage' ),
 					'args'                => array(
+						'run_id' => array(
+							'type' => 'string',
+							'default' => '',
+							'validate_callback' => static fn( $value ): bool => is_string( $value ) && ( '' === $value || 1 === preg_match( '/^[a-zA-Z0-9-]{16,64}$/D', $value ) ),
+						),
 						'new_run'   => array(
 							'type'              => 'boolean',
 							'default'           => false,
@@ -120,15 +125,33 @@ final class BulkRoute {
 
 		try {
 			return $this->runConversionBatch( $request, $lock );
+		} catch ( \RuntimeException $exception ) {
+			return new WP_Error( 'pdev_image_operation_busy', $exception->getMessage(), array( 'status' => 409 ) );
 		} finally {
 			$this->job->releaseLock( $lock );
 		}
 	}
 
-	private function runConversionBatch( WP_REST_Request $request, string $lock ): WP_REST_Response {
+	private function runConversionBatch( WP_REST_Request $request, string $lock ): WP_REST_Response|WP_Error {
 		$force_all = rest_sanitize_boolean( $request->get_param( 'force_all' ) );
 		$new_run   = $force_all || rest_sanitize_boolean( $request->get_param( 'new_run' ) );
 		$state     = $this->job->current();
+		$run_id    = (string) $request->get_param( 'run_id' );
+		if ( $new_run && '' === $run_id ) {
+			return new WP_Error( 'pdev_run_id_required', __( 'Reload this page before starting optimization.', 'pdev-image-optimizer' ), array( 'status' => 400 ) );
+		}
+		if ( '' !== $run_id ) {
+			$completed = $this->job->completedResponse( $run_id );
+			if ( null !== $completed ) {
+				return new WP_REST_Response( $completed );
+			}
+			if ( null !== $state && $state['run_id'] === $run_id ) {
+				$new_run = false;
+				$force_all = false;
+			} elseif ( ! $new_run || $this->job->wasStarted( $run_id ) ) {
+				return new WP_Error( 'pdev_run_replaced', __( 'This optimization run was replaced or its settings changed. Reload the page.', 'pdev-image-optimizer' ), array( 'status' => 409 ) );
+			}
+		}
 
 		if ( $force_all ) {
 			// Re-optimize everything: drop the per-attachment and theme
@@ -144,7 +167,7 @@ final class BulkRoute {
 			$this->failures->reset();
 			$this->theme_images->startJob();
 			$this->storage->startRun();
-			$state = $this->job->start( $snapshot['total'], $snapshot['max_id'] );
+			$state = $this->job->start( $snapshot['total'], $snapshot['max_id'], $run_id );
 		}
 
 		$batch_started = microtime( true );
@@ -312,7 +335,6 @@ final class BulkRoute {
 			$this->storage->finishRun();
 			$final_status = $this->completedStatus( $state, $theme, $result['failures'], $library_changed );
 			$this->theme_images->finishJob();
-			$this->job->finish();
 			$result['status'] = $final_status;
 
 			$cloudflare = new CloudflareConfig();
@@ -325,11 +347,22 @@ final class BulkRoute {
 		}
 
 		$result['job'] = $this->publicJobState( $result['done'] ? null : $state );
+		if ( $result['done'] ) {
+			$this->job->finish( $result );
+		}
 
 		return new WP_REST_Response( $result );
 	}
 
-	public function retryBatch( WP_REST_Request $request ): WP_REST_Response {
+	public function retryBatch( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+		try {
+			return \PDEV\ImageOptimizer\Optimization\OperationLock::run( fn(): WP_REST_Response => $this->runRetryBatch( $request ) );
+		} catch ( \RuntimeException $exception ) {
+			return new WP_Error( 'pdev_image_operation_busy', $exception->getMessage(), array( 'status' => 409 ) );
+		}
+	}
+
+	private function runRetryBatch( WP_REST_Request $request ): WP_REST_Response {
 		$requested   = $request->get_param( 'items' );
 		$items       = $this->failures->allowed( is_array( $requested ) ? $requested : array() );
 		$items       = array_slice( $items, 0, 2 );
@@ -731,6 +764,7 @@ final class BulkRoute {
 
 		return array(
 			'active'           => true,
+			'run_id'           => (string) $state['run_id'],
 			'scanned'          => (int) $state['scanned'],
 			'total'            => (int) $state['total'],
 			'batch_limit'      => (int) $state['batch_limit'],

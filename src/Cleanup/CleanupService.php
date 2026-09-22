@@ -6,6 +6,7 @@ use PDEV\ImageOptimizer\Conversion\GeneratedFiles;
 use PDEV\ImageOptimizer\Conversion\SidecarPath;
 use PDEV\ImageOptimizer\Filesystem;
 use PDEV\ImageOptimizer\Settings;
+use PDEV\ImageOptimizer\Optimization\OperationLock;
 
 /**
  * Previews and deletes the optimized files this plugin generated.
@@ -33,6 +34,10 @@ final class CleanupService {
 
 	/** @return array<string,mixed> */
 	public function startScan( string $mode = 'obsolete' ): array {
+		return OperationLock::run( fn(): array => $this->scan( $mode ) );
+	}
+
+	private function scan( string $mode ): array {
 		$state         = $this->job->start( $mode );
 		$active_format = Settings::get()['output_format'];
 		$filesystem    = Filesystem::instance();
@@ -103,6 +108,10 @@ final class CleanupService {
 
 	/** @return array<string,mixed> */
 	public function deleteBatch( string $run_id ): array {
+		return OperationLock::run( fn(): array => $this->deletePreview( $run_id ) );
+	}
+
+	private function deletePreview( string $run_id ): array {
 		$state = $this->job->requireRun( $run_id );
 		if ( ! in_array( (string) ( $state['phase'] ?? '' ), array( 'preview', 'deleting' ), true ) ) {
 			throw new \RuntimeException( esc_html__( 'Cleanup requires a completed preview.', 'pdev-image-optimizer' ) );
@@ -114,6 +123,7 @@ final class CleanupService {
 		$filesystem     = Filesystem::instance();
 		$sidecars       = new SidecarPath();
 		$end            = min( count( $paths ), (int) $state['delete_cursor'] + self::DELETE_BATCH );
+		$invalidated    = false;
 
 		for ( $index = (int) $state['delete_cursor']; $index < $end; ++$index ) {
 			$output = (string) $paths[ $index ];
@@ -129,13 +139,16 @@ final class CleanupService {
 				continue;
 			}
 
+			OperationLock::assertOwned();
+			if ( 'current_format' === $reason && ! $invalidated ) {
+				// Invalidate before deleting: a killed request must never leave valid signatures.
+				$this->invalidateOptimizationState();
+				$invalidated = true;
+			}
 			$bytes = max( 0, (int) $filesystem->size( $output ) );
 			if ( $filesystem->delete( $output, false, 'f' ) ) {
 				$state['deleted']     = (int) $state['deleted'] + 1;
 				$state['freed_bytes'] = (int) $state['freed_bytes'] + $bytes;
-				if ( 'current_format' === $reason ) {
-					$state['invalidate_on_finish'] = true;
-				}
 			} else {
 				$this->addError( $state, __( 'An optimized file could not be deleted.', 'pdev-image-optimizer' ) );
 			}
@@ -145,9 +158,6 @@ final class CleanupService {
 		$state['done']          = $end >= count( $paths );
 		if ( $state['done'] ) {
 			$state['phase'] = 'deleted';
-			if ( ! empty( $state['invalidate_on_finish'] ) ) {
-				$this->invalidateOptimizationState();
-			}
 		}
 		$this->job->save( $state );
 

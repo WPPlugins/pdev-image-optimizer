@@ -144,7 +144,7 @@ final class ApacheRules {
 			"  AddType {$mime} .{$format}",
 			'</IfModule>',
 			'<IfModule mod_headers.c>',
-			"  <FilesMatch \"(?i)\\.({$extensions})(\\.{$format})?$\">",
+			"  <FilesMatch \"(?i)\\.({$extensions})(\\.pio\\.{$format})?$\">",
 			'    Header merge Vary "Accept"',
 			'  </FilesMatch>',
 			'</IfModule>',
