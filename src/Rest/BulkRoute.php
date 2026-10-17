@@ -105,6 +105,11 @@ final class BulkRoute {
 		return current_user_can( 'manage_options' );
 	}
 
+	/** On multisite the active theme directory is shared by every site using it. */
+	private function canManageThemeImages(): bool {
+		return ! is_multisite() || current_user_can( 'manage_network_options' );
+	}
+
 	public function libraryStatus(): WP_REST_Response {
 		return new WP_REST_Response( $this->statusData() );
 	}
@@ -234,11 +239,12 @@ final class BulkRoute {
 			// Record the attachment as being attempted before the encode runs so
 			// a request the web server kills mid-conversion leaves a marker the
 			// next batch can see and skip instead of looping on the same file.
+			// Only once the lock is confirmed, so a lost lock is not mistaken for a crash.
+			$this->job->refreshLock( $lock );
 			$state['attempt_count'] = (int) $state['attempt_id'] === $attachment_id ? (int) $state['attempt_count'] + 1 : 1;
 			$state['attempt_id']    = $attachment_id;
 			$this->job->save( $state );
 
-			$this->job->refreshLock( $lock );
 			$conversion = $this->converter->convertAttachment( $attachment_id, true );
 			++$result['attachments'];
 			$result['converted'] += $conversion['converted'];
@@ -265,6 +271,7 @@ final class BulkRoute {
 			$state['scanned']       = $base_scanned + $checkpoint['scanned'];
 			$state['attempt_id']    = 0;
 			$state['attempt_count'] = 0;
+			$state['changed']      += $conversion['converted'] + $conversion['skipped'];
 			$this->job->save( $state );
 		}
 
@@ -296,6 +303,7 @@ final class BulkRoute {
 		if ( $attachments_done && 0 === $result['attachments'] && ! $theme['done'] ) {
 			$theme                 = $this->theme_images->convertBatch( (int) $state['theme_offset'], (int) $state['batch_limit'] );
 			$state['theme_offset'] = $theme['offset'];
+			$state['changed']     += $theme['converted'] + $theme['skipped'];
 			$this->job->save( $state );
 		}
 
@@ -337,8 +345,10 @@ final class BulkRoute {
 			$this->theme_images->finishJob();
 			$result['status'] = $final_status;
 
+			// Converted and skipped encodes both count: a re-encode that is not
+			// smaller still removes the previous output.
 			$cloudflare = new CloudflareConfig();
-			if ( $cloudflare->hasCredentials() ) {
+			if ( $state['changed'] > 0 && $cloudflare->hasCredentials() ) {
 				( new CloudflareIntegration( $cloudflare ) )->purgeAll();
 			}
 		} else {
@@ -378,7 +388,11 @@ final class BulkRoute {
 
 		foreach ( $items as $item ) {
 			if ( 'theme' === ( $item['type'] ?? '' ) ) {
-				$theme_paths[] = (string) ( $item['name'] ?? '' );
+				if ( $this->canManageThemeImages() ) {
+					$theme_paths[] = (string) ( $item['name'] ?? '' );
+				} else {
+					$result['errors'][] = __( 'Only network administrators can optimize the shared theme images.', 'pdev-image-optimizer' );
+				}
 				continue;
 			}
 
@@ -478,32 +492,26 @@ final class BulkRoute {
 	}
 
 	private function countOptimized( int $max_attachment_id ): int {
-		$optimized  = 0;
-		$signature  = Settings::signature();
-		$batch_size = 1000;
-		$cursor     = 0;
+		global $wpdb;
 
-		while ( $cursor < $max_attachment_id ) {
-			$query = $this->queryAfterId( $cursor, $max_attachment_id, $batch_size );
-			if ( empty( $query->posts ) ) {
-				break;
-			}
-
-			update_meta_cache( 'post', $query->posts );
-			foreach ( $query->posts as $attachment_id ) {
-				$cursor           = (int) $attachment_id;
-				$stored_signature = (string) get_post_meta( (int) $attachment_id, Settings::ATTACHMENT_SIGNATURE_META, true );
-				if ( '' !== $stored_signature && hash_equals( $signature, $stored_signature ) ) {
-					++$optimized;
-				}
-			}
-
-			if ( count( $query->posts ) < $batch_size ) {
-				break;
-			}
+		$mime_types = Settings::sourceMimeTypes();
+		if ( array() === $mime_types ) {
+			return 0;
 		}
 
-		return $optimized;
+		// Same rows as queryArgs(). Only the first signature row counts, as with
+		// get_post_meta( ..., true ), and the binary cast keeps the match case-sensitive.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- One aggregate read instead of walking the library.
+		return (int) $wpdb->get_var( $wpdb->prepare(
+			"SELECT COUNT(*) FROM {$wpdb->posts} p
+			INNER JOIN {$wpdb->postmeta} m ON m.meta_id = (
+				SELECT MIN(meta_id) FROM {$wpdb->postmeta} WHERE post_id = p.ID AND meta_key = %s
+			)
+			WHERE p.post_type = 'attachment' AND p.post_status = 'inherit' AND p.ID <= %d
+			AND p.post_mime_type IN (" . implode( ',', array_fill( 0, count( $mime_types ), '%s' ) ) . ')
+			AND CAST(m.meta_value AS BINARY) = %s',
+			array_merge( array( Settings::ATTACHMENT_SIGNATURE_META, $max_attachment_id ), $mime_types, array( Settings::signature() ) )
+		) );
 	}
 
 	/**
@@ -612,7 +620,7 @@ final class BulkRoute {
 		return array(
 			'total'     => (int) $status['total'],
 			'offset'    => min( $offset, (int) $status['total'] ),
-			'done'      => $offset >= (int) $status['total'],
+			'done'      => $offset >= (int) $status['total'] || ! $this->canManageThemeImages(),
 			'optimized' => 0,
 			'failed'    => 0,
 			'converted' => 0,
@@ -734,9 +742,11 @@ final class BulkRoute {
 			}
 		}
 
-		$theme_status              = $this->theme_images->status( true );
-		$theme_status['optimized'] = max( 0, (int) $theme['total'] - $theme_failures );
-		$theme_status['pending']   = $theme_failures;
+		$theme_status = $this->theme_images->status( true );
+		if ( $this->canManageThemeImages() ) {
+			$theme_status['optimized'] = max( 0, (int) $theme['total'] - $theme_failures );
+			$theme_status['pending']   = $theme_failures;
+		}
 
 		return array(
 			'total'                   => (int) $state['total'],

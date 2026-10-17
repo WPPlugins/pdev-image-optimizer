@@ -14,13 +14,10 @@ use PDEV\ImageOptimizer\Optimization\OperationLock;
  * There is no ownership index: a file is a cleanup candidate only when it lives
  * under a managed root (uploads or the active theme) and its name matches the
  * strict `<name>.<source-ext>.pio.<output-ext>` shape. The scan walks those
- * roots once; deletion runs in small batches over the previewed list.
+ * roots in resumable batches; deletion runs over the completed preview list.
  */
 final class CleanupService {
 
-	// ponytail: single-pass filesystem scan. Sites with a very large uploads
-	// tree walk every file in one request; chunk the walk across requests if
-	// that ever times out.
 	private const MAX_CANDIDATES = 20000;
 	private const DELETE_BATCH   = 100;
 
@@ -38,12 +35,47 @@ final class CleanupService {
 	}
 
 	private function scan( string $mode ): array {
-		$state         = $this->job->start( $mode );
-		$active_format = Settings::get()['output_format'];
-		$filesystem    = Filesystem::instance();
-		$capped        = false;
+		$state = $this->job->start( $mode );
+		$state['scan_format'] = Settings::get()['output_format'];
+		$roots = $this->generated->roots();
+		$state['scan_stack'] = array();
+		foreach ( $roots as $root ) {
+			$nested = false;
+			foreach ( $roots as $other ) {
+				if ( $root !== $other && str_starts_with( $root, trailingslashit( $other ) ) ) {
+					$nested = true;
+					break;
+				}
+			}
+			if ( ! $nested ) {
+				$state['scan_stack'][] = array( 'path' => $root, 'offset' => 0 );
+			}
+		}
+		$this->job->save( $state );
+		return $this->scanPreview( $state['run_id'] );
+	}
 
-		foreach ( $this->generated->iterate() as $output ) {
+	private function scanPreview( string $run_id ): array {
+		$state = $this->job->requireRun( $run_id );
+		if ( 'scanning' !== $state['phase'] ) {
+			return $this->publicState( $state );
+		}
+		if ( ! isset( $state['scan_stack'] ) ) {
+			throw new \RuntimeException( __( 'Start a new cleanup scan after updating the plugin.', 'pdev-image-optimizer' ) );
+		}
+		$active_format = Settings::get()['output_format'];
+		if ( ( $state['scan_format'] ?? '' ) !== $active_format ) {
+			throw new \RuntimeException( __( 'The output format changed. Start a new cleanup scan.', 'pdev-image-optimizer' ) );
+		}
+		$filesystem    = Filesystem::instance();
+		$remaining     = self::MAX_CANDIDATES - count( $state['candidate_paths'] );
+		$batch         = $this->generated->scanBatch( $state['scan_stack'], 500, $remaining );
+		$state['visited'] = (int) ( $state['visited'] ?? 0 ) + $batch['visited'];
+		if ( $batch['unreadable'] > 0 ) {
+			$this->addError( $state, __( 'Some directories could not be read. The preview may be incomplete; scan again after checking directory permissions.', 'pdev-image-optimizer' ) );
+		}
+
+		foreach ( $batch['paths'] as $output ) {
 			$state['scanned'] = (int) $state['scanned'] + 1;
 
 			$reason = $this->candidateReason( $output, $active_format );
@@ -58,42 +90,37 @@ final class CleanupService {
 				continue;
 			}
 
-			if ( count( $state['candidate_paths'] ) >= self::MAX_CANDIDATES ) {
-				$capped = true;
-				continue;
-			}
-
 			$state['candidate_paths'][] = $output;
 			$state['candidates']        = (int) $state['candidates'] + 1;
 			$state['bytes']             = (int) $state['bytes'] + max( 0, (int) $filesystem->size( $output ) );
 		}
 
-		if ( $capped ) {
+		$state['truncated'] = count( $state['candidate_paths'] ) >= self::MAX_CANDIDATES && ! empty( $state['scan_stack'] );
+		if ( $state['truncated'] ) {
 			$this->addError(
 				$state,
 				sprintf(
 					/* translators: %d: maximum number of files previewed per run. */
-					__( 'More than %d files match. Delete this batch, then scan again to preview the rest.', 'pdev-image-optimizer' ),
+					__( 'The preview limit of %d files was reached. More files may remain; delete this batch, then scan again.', 'pdev-image-optimizer' ),
 					self::MAX_CANDIDATES
 				)
 			);
 		}
 
-		$state['phase'] = 'preview';
-		$state['done']  = true;
+		$state['done'] = empty( $state['scan_stack'] ) || $state['truncated'];
+		if ( $state['done'] ) {
+			$state['phase'] = 'preview';
+			unset( $state['scan_stack'] );
+		}
+		OperationLock::assertOwned();
 		$this->job->save( $state );
 
 		return $this->publicState( $state );
 	}
 
-	/**
-	 * Kept for the polling client, which calls it while a scan reports it is not
-	 * done. The scan now completes in startScan(), so this only echoes state.
-	 *
-	 * @return array<string,mixed>
-	 */
+	/** @return array<string,mixed> */
 	public function scanBatch( string $run_id ): array {
-		return $this->publicState( $this->job->requireRun( $run_id ) );
+		return OperationLock::run( fn(): array => $this->scanPreview( $run_id ) );
 	}
 
 	/** @return array<string,mixed> */
@@ -128,7 +155,7 @@ final class CleanupService {
 		for ( $index = (int) $state['delete_cursor']; $index < $end; ++$index ) {
 			$output = (string) $paths[ $index ];
 
-			if ( ! $sidecars->isGeneratedName( $output ) || ! $this->generated->contains( $output ) || ! $filesystem->is_file( $output ) ) {
+			if ( ! ( $sidecars->isGeneratedName( $output ) || $sidecars->isTempName( $output ) ) || ! $this->generated->contains( $output ) || ! $filesystem->is_file( $output ) ) {
 				$state['skipped'] = (int) $state['skipped'] + 1;
 				continue;
 			}
@@ -166,10 +193,16 @@ final class CleanupService {
 
 	/**
 	 * Why a generated file is a cleanup candidate, or null when it is a current,
-	 * still-needed output. `$output` has already passed isGeneratedName().
+	 * still-needed output. `$output` has already passed isGeneratedName() or
+	 * isTempName(); a temp file only counts once no conversion can still own it.
 	 */
 	public function candidateReason( string $output, string $active_format ): ?string {
-		$parsed = ( new SidecarPath() )->parse( $output );
+		$sidecars = new SidecarPath();
+		if ( $sidecars->isTempName( $output ) ) {
+			return Filesystem::instance()->mtime( $output ) < time() - HOUR_IN_SECONDS ? 'stale_temp' : null;
+		}
+
+		$parsed = $sidecars->parse( $output );
 		if ( null === $parsed ) {
 			return null;
 		}
@@ -209,7 +242,7 @@ final class CleanupService {
 	 *  @return array<string,mixed>
 	 */
 	private function publicState( array $state ): array {
-		unset( $state['candidate_paths'], $state['delete_cursor'], $state['invalidate_on_finish'] );
+		unset( $state['candidate_paths'], $state['delete_cursor'], $state['invalidate_on_finish'], $state['scan_stack'], $state['scan_format'] );
 
 		return $state;
 	}

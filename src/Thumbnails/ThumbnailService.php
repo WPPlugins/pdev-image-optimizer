@@ -134,14 +134,19 @@ final class ThumbnailService {
 			return $result;
 		}
 
-		$old_metadata = wp_get_attachment_metadata( $attachment_id );
-		$old_files    = $this->intermediateFiles( $attachment_id, $old_metadata );
-		$metadata     = array();
+		$old_metadata  = wp_get_attachment_metadata( $attachment_id );
+		$old_files     = $this->intermediateFiles( $attachment_id, $old_metadata );
+		$attached_meta = (string) get_post_meta( $attachment_id, '_wp_attached_file', true );
+		$metadata      = array();
 
 		$this->converter->suspendAutomaticConversion();
 		try {
 			if ( 'force' === $mode ) {
-				$file = get_attached_file( $attachment_id );
+				// Regenerate from the original upload, not its -scaled/-rotated copy.
+				$file = wp_get_original_image_path( $attachment_id );
+				if ( ! is_string( $file ) || '' === $file || ! is_file( $file ) ) {
+					$file = get_attached_file( $attachment_id );
+				}
 				if ( ! is_string( $file ) || '' === $file || ! is_file( $file ) ) {
 					throw new RuntimeException( __( 'The attached image file cannot be found.', 'pdev-image-optimizer' ) );
 				}
@@ -151,6 +156,14 @@ final class ThumbnailService {
 					throw new RuntimeException( __( 'WordPress could not regenerate attachment metadata.', 'pdev-image-optimizer' ) );
 				}
 				wp_update_attachment_metadata( $attachment_id, $metadata );
+
+				// A failing image editor still returns metadata, just without sizes.
+				if ( array() !== $this->inspect( $attachment_id )['missing'] ) {
+					if ( is_array( $old_metadata ) ) {
+						wp_update_attachment_metadata( $attachment_id, $old_metadata );
+					}
+					throw new RuntimeException( __( 'WordPress could not regenerate all image sizes. The existing thumbnails were kept.', 'pdev-image-optimizer' ) );
+				}
 			} else {
 				if ( is_array( $old_metadata ) ) {
 					foreach ( $before['missing'] as $missing_size ) {
@@ -176,7 +189,7 @@ final class ThumbnailService {
 		}
 
 		$new_files = $this->intermediateFiles( $attachment_id, $metadata );
-		if ( 'force' === $mode ) {
+		if ( 'force' === $mode && ! $this->sharesAttachedFile( $attachment_id, $attached_meta ) ) {
 			foreach ( array_diff( $old_files, $new_files ) as $obsolete_file ) {
 				if ( is_file( $obsolete_file ) ) {
 					wp_delete_file( $obsolete_file );
@@ -241,6 +254,20 @@ final class ThumbnailService {
 		}
 
 		return array_values( array_unique( $files ) );
+	}
+
+	// Duplicated attachments (e.g. WPML translations) point at the same files.
+	private function sharesAttachedFile( int $attachment_id, string $attached_meta ): bool {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- One bounded lookup before deleting shared files.
+		return '' !== $attached_meta && null !== $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attached_file' AND meta_value = %s AND post_id <> %d LIMIT 1",
+				$attached_meta,
+				$attachment_id
+			)
+		);
 	}
 
 	private function shouldOptimize( int $attachment_id ): bool {

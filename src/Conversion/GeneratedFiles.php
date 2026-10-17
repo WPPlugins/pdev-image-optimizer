@@ -54,7 +54,11 @@ final class GeneratedFiles {
 
 	/** Whether a path sits inside one of the managed roots. */
 	public function contains( string $path ): bool {
-		$path = wp_normalize_path( $path );
+		$path     = wp_normalize_path( $path );
+		$subsites = $this->subsitesDir();
+		if ( '' !== $subsites && str_starts_with( $path, $subsites . '/' ) ) {
+			return false;
+		}
 
 		foreach ( $this->roots() as $root ) {
 			if ( str_starts_with( $path, trailingslashit( $root ) ) ) {
@@ -63,6 +67,82 @@ final class GeneratedFiles {
 		}
 
 		return false;
+	}
+
+	/** On a multisite main site, `uploads/sites/` holds the other sites' files. */
+	private function subsitesDir(): string {
+		if ( ! is_multisite() || ! is_main_site() ) {
+			return '';
+		}
+
+		$upload = wp_upload_dir();
+
+		return empty( $upload['basedir'] ) ? '' : wp_normalize_path( trailingslashit( (string) $upload['basedir'] ) . 'sites' );
+	}
+
+	/**
+	 * Resume a directory walk. The server-owned stack contains directory offsets,
+	 * not file lists. Directory changes between requests may require another scan.
+	 *
+	 * @param array<int,array{path:string,offset:int}> $stack
+	 * @return array{paths:string[],visited:int,unreadable:int}
+	 */
+	public function scanBatch( array &$stack, int $limit = 500, int $max_paths = 500 ): array {
+		$result = array( 'paths' => array(), 'visited' => 0, 'unreadable' => 0 );
+		$deadline = microtime( true ) + 1.0;
+		$sidecars = new SidecarPath();
+		$roots = $this->roots();
+		$subsites = $this->subsitesDir();
+		$open = array();
+		while ( $stack && $result['visited'] < $limit && count( $result['paths'] ) < $max_paths && microtime( true ) < $deadline ) {
+			$key = array_key_last( $stack );
+			$frame = $stack[ $key ];
+			// A symlinked root (e.g. shared uploads) is allowed; links below it are not.
+			if ( is_link( $frame['path'] ) && ! in_array( $frame['path'], $roots, true ) ) {
+				array_pop( $stack );
+				++$result['visited'];
+				continue;
+			}
+			try {
+				if ( ! isset( $open[ $frame['path'] ] ) ) {
+					$iterator = new \DirectoryIterator( $frame['path'] );
+					$iterator->seek( $frame['offset'] );
+					$open[ $frame['path'] ] = $iterator;
+				}
+				$iterator = $open[ $frame['path'] ];
+			} catch ( \UnexpectedValueException $exception ) {
+				array_pop( $stack );
+				++$result['unreadable'];
+				++$result['visited'];
+				continue;
+			} catch ( \OutOfBoundsException $exception ) {
+				array_pop( $stack );
+				continue;
+			}
+			$descend = false;
+			while ( $iterator->valid() && $result['visited'] < $limit && count( $result['paths'] ) < $max_paths && ( 0 === $result['visited'] || microtime( true ) < $deadline ) ) {
+				++$result['visited'];
+				$stack[ $key ]['offset'] = $iterator->key() + 1;
+				if ( ! $iterator->isDot() && ! $iterator->isLink() ) {
+					$path = wp_normalize_path( $iterator->getPathname() );
+					if ( $iterator->isDir() && ! in_array( $iterator->getFilename(), self::EXCLUDED_DIRS, true ) && $path !== $subsites ) {
+						$stack[] = array( 'path' => $path, 'offset' => 0 );
+						$descend = true;
+						$iterator->next();
+						break;
+					}
+					if ( $iterator->isFile() && ( $sidecars->isGeneratedName( $path ) || $sidecars->isTempName( $path ) ) ) {
+						$result['paths'][] = $path;
+					}
+				}
+				$iterator->next();
+			}
+			if ( ! $descend && ! $iterator->valid() ) {
+				unset( $open[ $frame['path'] ] );
+				array_pop( $stack );
+			}
+		}
+		return $result;
 	}
 
 	/**

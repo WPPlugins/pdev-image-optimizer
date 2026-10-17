@@ -42,6 +42,14 @@ final class SidecarPath {
 		return 1 === preg_match( '/\\.(jpe?g|png|gif|webp)\\.pio\\.(webp|avif)$/iD', $this->normalize( $path ) );
 	}
 
+	/**
+	 * Whether a path is a conversion temp file (`<name>.<source-ext>.pio-XXXXXX.tmp`
+	 * from wp_tempnam()), which a killed request can leave behind.
+	 */
+	public function isTempName( string $path ): bool {
+		return 1 === preg_match( '/\\.(jpe?g|png|gif|webp)\\.pio-[a-z0-9]{6}\\.tmp$/iD', $this->normalize( $path ) );
+	}
+
 	private function normalize( string $path ): string {
 		return str_replace( '\\', '/', $path );
 	}

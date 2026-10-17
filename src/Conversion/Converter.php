@@ -15,21 +15,27 @@ final class Converter {
 	/** @var DriverInterface[] */
 	private array $drivers;
 	private bool $automatic_conversion_suspended = false;
+	private int $automatic_attachment_id = 0;
+	private array $automatic_files = array();
 
 	public function __construct() {
 		$this->drivers = array( new ImagickDriver(), new GdDriver() );
 	}
 
-	/** @param array<string,mixed> $metadata
-	 *  @return array<string,mixed>
+	/** @param array<string,mixed>|mixed $metadata Core passes other filters' results unchecked.
+	 *  @return array<string,mixed>|mixed
 	 */
-	public function convertUpdatedAttachment( array $metadata, int $attachment_id ): array {
-		if ( $this->automatic_conversion_suspended ) {
+	public function convertUpdatedAttachment( mixed $metadata, int $attachment_id ): mixed {
+		if ( ! is_array( $metadata ) || $this->automatic_conversion_suspended ) {
 			return $metadata;
 		}
 
 		try {
-			$this->convertAttachment( $attachment_id, false, $metadata );
+			if ( $this->automatic_attachment_id !== $attachment_id ) {
+				$this->automatic_files = array();
+				$this->automatic_attachment_id = $attachment_id;
+			}
+			OperationLock::run( fn(): array => $this->convertAttachmentFiles( $attachment_id, false, $metadata, true ) );
 		} catch ( RuntimeException $exception ) {
 			delete_post_meta( $attachment_id, Settings::ATTACHMENT_SIGNATURE_META );
 			update_option( Settings::REOPTIMIZE_OPTION, true, false );
@@ -51,7 +57,7 @@ final class Converter {
 		return OperationLock::run( fn(): array => $this->convertAttachmentFiles( $attachment_id, $force, $metadata ) );
 	}
 
-	private function convertAttachmentFiles( int $attachment_id, bool $force, ?array $metadata ): array {
+	private function convertAttachmentFiles( int $attachment_id, bool $force, ?array $metadata, bool $automatic = false ): array {
 		$result          = array(
 			'files'     => 0,
 			'converted' => 0,
@@ -65,13 +71,23 @@ final class Converter {
 		foreach ( ( new AttachmentFiles() )->get( $attachment_id, $metadata ) as $path ) {
 			++$result['files'];
 			try {
+				$fingerprint = $automatic && isset( $this->automatic_files[ $path ] ) ? $this->automaticFingerprint( $path ) : null;
+				if ( null !== $fingerprint && ( $this->automatic_files[ $path ] ?? null ) === $fingerprint ) {
+					++$result['skipped'];
+					$measured_paths[] = $path;
+					continue;
+				}
 				$converted = $this->convertFile( $path, $force );
 				++$result[ $converted ? 'converted' : 'skipped' ];
 				$measured_paths[] = $path;
 				if ( $converted ) {
 					$converted_paths[] = $path;
 				}
+				if ( $automatic ) {
+					$this->automatic_files[ $path ] = $this->automaticFingerprint( $path );
+				}
 			} catch ( Throwable $exception ) {
+				unset( $this->automatic_files[ $path ] );
 				$result['errors'][] = wp_basename( $path ) . ': ' . $exception->getMessage();
 				if ( $exception instanceof ResourceLimitException ) {
 					ErrorLog::recordThrowable( $exception, 'image_resource_limit' );
@@ -92,6 +108,21 @@ final class Converter {
 		}
 
 		return $result;
+	}
+
+	/** Only remember sources with no smaller output; existing outputs already have a fast path. */
+	private function automaticFingerprint( string $source ): ?array {
+		$settings = Settings::get();
+		$output = ( new SidecarPath() )->for( $source, $settings['output_format'] );
+		$extension = strtolower( pathinfo( $source, PATHINFO_EXTENSION ) );
+		$source_key = in_array( $extension, array( 'jpg', 'jpeg' ), true ) ? 'jpeg' : $extension;
+		clearstatcache( true, $output );
+		if ( ! in_array( $source_key, $settings['source_formats'], true ) || Filesystem::instance()->is_file( $output ) ) {
+			return null;
+		}
+		// Streaming hash also detects rewrites with the same size and timestamp.
+		$hash = hash_file( 'sha256', $source );
+		return false === $hash ? null : array( Settings::signature( $settings ), $hash );
 	}
 
 	public function convertFile( string $source, bool $force = false ): bool {
@@ -131,6 +162,10 @@ final class Converter {
 
 		if ( 'gif' === $sourceKey && $this->isAnimatedGif( $source ) ) {
 			throw new RuntimeException( esc_html__( 'Animated GIF was skipped.', 'pdev-image-optimizer' ) );
+		}
+
+		if ( 'png' === $sourceKey && $this->isAnimatedPng( $source ) ) {
+			throw new RuntimeException( esc_html__( 'Animated PNG was skipped.', 'pdev-image-optimizer' ) );
 		}
 
 		if ( ! $force && $filesystem->is_file( $output ) && $filesystem->mtime( $output ) >= $filesystem->mtime( $source ) ) {
@@ -196,40 +231,43 @@ final class Converter {
 	 * file merely named `something.pio.webp` is never touched.
 	 */
 	public function deleteSidecars( string $path ): string {
-		$token = OperationLock::acquire();
-		if ( false === $token ) {
-			// WordPress owns source deletion; orphaned outputs can be cleaned up later.
-			return $path;
-		}
+		$token = false;
 		try {
-			return $this->removeSidecars( $path );
+			// Removing a deleted source's outputs is idempotent, so a busy lock must
+			// not leave them being served.
+			$token = OperationLock::acquire();
+			$this->removeSidecars( $path );
+		} catch ( RuntimeException $exception ) {
+			// Never interrupt WordPress's own file deletion.
+			unset( $exception );
 		} finally {
-			OperationLock::release( $token );
-		}
-	}
-
-	private function removeSidecars( string $path ): string {
-		$normalized = wp_normalize_path( (string) $path );
-		$extension  = strtolower( pathinfo( $normalized, PATHINFO_EXTENSION ) );
-		if ( ! in_array( $extension, array( 'jpg', 'jpeg', 'png', 'gif', 'webp' ), true ) ) {
-			return $path;
-		}
-
-		if ( ! ( new GeneratedFiles() )->contains( $normalized ) ) {
-			return $path;
-		}
-
-		$filesystem = Filesystem::instance();
-		$paths      = new SidecarPath();
-
-		foreach ( array( 'webp', 'avif' ) as $format ) {
-			$output = $paths->for( $normalized, $format );
-			if ( $paths->isGeneratedName( $output ) && $filesystem->is_file( $output ) ) {
-				wp_delete_file( $output );
+			if ( false !== $token ) {
+				OperationLock::release( $token );
 			}
 		}
 
 		return $path;
+	}
+
+	private function removeSidecars( string $path ): void {
+		$normalized = wp_normalize_path( (string) $path );
+		$extension  = strtolower( pathinfo( $normalized, PATHINFO_EXTENSION ) );
+		if ( ! in_array( $extension, array( 'jpg', 'jpeg', 'png', 'gif', 'webp' ), true ) ) {
+			return;
+		}
+
+		if ( ! ( new GeneratedFiles() )->contains( $normalized ) ) {
+			return;
+		}
+
+		$paths = new SidecarPath();
+
+		foreach ( array( 'webp', 'avif' ) as $format ) {
+			$output = $paths->for( $normalized, $format );
+			if ( $paths->isGeneratedName( $output ) && is_file( $output ) ) {
+				wp_delete_file( $output );
+			}
+		}
 	}
 
 	public function activeDriverName( string $format ): string {
@@ -296,5 +334,27 @@ final class Converter {
 		}
 
 		return preg_match_all( '#\x00\x21\xF9\x04.{4}\x00(?:\x2C|\x21)#s', $contents ) > 1;
+	}
+
+	/** APNG declares its animation in an `acTL` chunk before the first `IDAT`. */
+	private function isAnimatedPng( string $path ): bool {
+		$contents = Filesystem::instance()->get_contents( $path );
+		if ( false === $contents ) {
+			return false;
+		}
+
+		$offset = 8;
+		while ( $offset + 8 <= strlen( $contents ) ) {
+			$type = substr( $contents, $offset + 4, 4 );
+			if ( 'acTL' === $type ) {
+				return true;
+			}
+			if ( 'IDAT' === $type ) {
+				return false;
+			}
+			$offset += 12 + unpack( 'N', $contents, $offset )[1];
+		}
+
+		return false;
 	}
 }

@@ -77,12 +77,21 @@ final class CleanupRoute {
 		return current_user_can( 'manage_options' );
 	}
 
+	/** On multisite the active theme directory is shared by every site using it. */
+	private function limitToSiteRoots(): void {
+		if ( is_multisite() && ! current_user_can( 'manage_network_options' ) ) {
+			$theme = wp_normalize_path( get_stylesheet_directory() );
+			add_filter( 'pdev_image_optimizer_generated_roots', static fn( $roots ) => array_diff( (array) $roots, array( $theme ) ), 99 );
+		}
+	}
+
 	public function status(): WP_REST_Response {
 		return new WP_REST_Response( $this->cleanup->current() );
 	}
 
 	public function scan( WP_REST_Request $request ): WP_REST_Response|WP_Error {
 		$run_id = sanitize_text_field( (string) $request->get_param( 'run_id' ) );
+		$this->limitToSiteRoots();
 		try {
 			if ( '' === $run_id ) {
 				$mode   = 'all' === sanitize_key( (string) $request->get_param( 'mode' ) ) ? 'all' : 'obsolete';
@@ -102,6 +111,7 @@ final class CleanupRoute {
 			return new WP_Error( 'pdev_cleanup_confirmation_required', __( 'Cleanup deletion requires explicit confirmation.', 'pdev-image-optimizer' ), array( 'status' => 400 ) );
 		}
 
+		$this->limitToSiteRoots();
 		try {
 			return new WP_REST_Response( $this->cleanup->deleteBatch( sanitize_text_field( (string) $request->get_param( 'run_id' ) ) ) );
 		} catch ( RuntimeException $exception ) {

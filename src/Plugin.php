@@ -81,10 +81,17 @@ final class Plugin {
 		self::dropLegacyIndexTable();
 		update_option( Settings::SIDECAR_INDEX_DROPPED_OPTION, 1, false );
 		update_option( Settings::SIDECAR_UPGRADE_OPTION, Settings::SIDECAR_NAMING_VERSION, false );
+		update_option( Settings::RULES_VERSION_OPTION, Settings::RULES_VERSION, false );
 		( new ApacheRules() )->sync();
 	}
 
 	public static function maybeUpgrade(): void {
+		if ( Settings::RULES_VERSION !== get_option( Settings::RULES_VERSION_OPTION, '' ) ) {
+			// Server rules changed shape (source check, mod_headers guard); rewrite them.
+			( new ApacheRules() )->sync();
+			update_option( Settings::RULES_VERSION_OPTION, Settings::RULES_VERSION, false );
+		}
+
 		if ( Settings::SIDECAR_NAMING_VERSION === get_option( Settings::SIDECAR_UPGRADE_OPTION, '' ) ) {
 			return;
 		}
@@ -126,19 +133,41 @@ final class Plugin {
 		$wpdb->query( 'DROP TABLE IF EXISTS ' . $wpdb->prefix . 'pdev_image_optimizer_sidecars' );
 	}
 
-	public static function deactivate(): void {
+	public static function deactivate( bool $network_wide = false ): void {
+		if ( ! $network_wide ) {
+			// Other sites in a network may still use the theme directory rules.
+			self::deactivateSite( ! is_multisite() );
+			return;
+		}
+
+		$site_ids = get_sites(
+			array(
+				'fields' => 'ids',
+				'number' => 0,
+			)
+		);
+		foreach ( $site_ids as $site_id ) {
+			switch_to_blog( (int) $site_id );
+			self::deactivateSite( true );
+			restore_current_blog();
+		}
+	}
+
+	private static function deactivateSite( bool $remove_theme_rules ): void {
 		delete_option( Settings::THEME_SCAN_OPTION );
 		delete_option( Settings::CLEANUP_JOB_OPTION );
 		Settings::resetOptimizationJob();
 		DeliveryTest::clear();
-		( new ApacheRules() )->remove();
+		( new ApacheRules() )->remove( $remove_theme_rules );
 	}
 
 	public static function handleThemeSwitch( string $new_name, \WP_Theme $new_theme, \WP_Theme $old_theme ): void {
 		unset( $new_name, $new_theme );
 
 		$rules = new ApacheRules();
-		$rules->removeFromDirectory( wp_normalize_path( $old_theme->get_stylesheet_directory() ) );
+		if ( ! is_multisite() ) {
+			$rules->removeFromDirectory( wp_normalize_path( $old_theme->get_stylesheet_directory() ) );
+		}
 		delete_option( Settings::THEME_MANIFEST_OPTION );
 		delete_option( Settings::THEME_SCAN_OPTION );
 		Settings::resetOptimizationJob();

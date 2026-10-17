@@ -70,6 +70,15 @@ final class CloudflareClient {
 		return $this->request( '/zones/' . rawurlencode( $zone_id ) . '/purge_cache', 'POST', array( 'purge_everything' => true ) );
 	}
 
+	/** @param string[] $urls
+	 *  @return array{success:bool,code:int,message:string,result:mixed}
+	 */
+	public function purgeFiles( array $urls ): array {
+		$zone_id = $this->config->settings()['zone_id'];
+
+		return $this->request( '/zones/' . rawurlencode( $zone_id ) . '/purge_cache', 'POST', array( 'files' => array_values( $urls ) ) );
+	}
+
 	/**
 	 * @param array<string,mixed>|null $body
 	 * @return array{success:bool,code:int,message:string,result:mixed}

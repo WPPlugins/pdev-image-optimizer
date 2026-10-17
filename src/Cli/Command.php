@@ -85,21 +85,27 @@ final class Command {
 			'failed'       => 0,
 			'theme_done'   => 0,
 			'theme_failed' => 0,
+			'changed'      => 0,
 		);
 		$errors                  = array();
 
 		try {
-			if ( ! $theme_only ) {
-				$this->optimizeAttachments( $converter, $job, $token, $force, $totals, $errors );
-			}
+			try {
+				if ( ! $theme_only ) {
+					$this->optimizeAttachments( $converter, $job, $token, $force, $totals, $errors );
+				}
 
-			if ( ! $attachments_only ) {
-				$this->optimizeTheme( $converter, $job, $token, $force, $totals, $errors );
-			}
+				if ( ! $attachments_only ) {
+					$this->optimizeTheme( $converter, $job, $token, $force, $totals, $errors );
+				}
 
-			$this->finishOptimize( $converter, $attachments_only, $theme_only, $errors );
-		} finally {
-			$job->releaseLock( $token );
+				$this->finishOptimize( $converter, $attachments_only, $theme_only, $errors, $totals['changed'] > 0 );
+			} finally {
+				$job->releaseLock( $token );
+			}
+		} catch ( \RuntimeException $exception ) {
+			$this->reportErrors( $errors );
+			WP_CLI::error( $exception->getMessage() );
 		}
 
 		WP_CLI::log( '' );
@@ -244,6 +250,9 @@ final class Command {
 
 		$service = new CleanupService();
 		$state   = $service->startScan( $all ? 'all' : 'obsolete' );
+		while ( empty( $state['done'] ) ) {
+			$state = $service->scanBatch( (string) $state['run_id'] );
+		}
 
 		WP_CLI::log(
 			sprintf(
@@ -581,6 +590,7 @@ final class Command {
 				$result               = $converter->convertAttachment( $id, true );
 				$totals['converted'] += (int) $result['converted'];
 				$totals['skipped']   += (int) $result['skipped'];
+				$totals['changed']   += (int) $result['converted'] + (int) $result['skipped'];
 				if ( array() !== $result['errors'] ) {
 					++$totals['failed'];
 					foreach ( $result['errors'] as $message ) {
@@ -607,9 +617,9 @@ final class Command {
 			return;
 		}
 
-		$theme  = new ThemeImages( $converter );
-		$status = $theme->status();
-		if ( 0 === (int) $status['total'] ) {
+		$theme = new ThemeImages( $converter );
+		$total = count( $theme->scan() );
+		if ( 0 === $total ) {
 			WP_CLI::log( 'No theme images detected.' );
 			return;
 		}
@@ -619,7 +629,7 @@ final class Command {
 		}
 
 		$theme->startJob();
-		$progress = Utils\make_progress_bar( 'Optimizing theme images', (int) $status['total'] );
+		$progress = Utils\make_progress_bar( 'Optimizing theme images', $total );
 		$offset   = 0;
 
 		do {
@@ -630,6 +640,7 @@ final class Command {
 
 			$totals['theme_done']   += (int) $batch['optimized'];
 			$totals['theme_failed'] += (int) $batch['failed'];
+			$totals['changed']      += (int) $batch['converted'] + (int) $batch['skipped'];
 			foreach ( $batch['errors'] as $message ) {
 				$errors[] = 'theme: ' . $message;
 			}
@@ -642,7 +653,7 @@ final class Command {
 	}
 
 	/** @param string[] $errors */
-	private function finishOptimize( Converter $converter, bool $attachments_only, bool $theme_only, array $errors ): void {
+	private function finishOptimize( Converter $converter, bool $attachments_only, bool $theme_only, array $errors, bool $changed ): void {
 		$full = ! $attachments_only && ! $theme_only;
 		if ( $full && array() === $errors ) {
 			$pending       = max( 0, $this->attachmentTotal() - $this->optimizedAttachmentTotal() );
@@ -652,8 +663,10 @@ final class Command {
 			}
 		}
 
+		// Converted and skipped encodes both count: a re-encode that is not
+		// smaller still removes the previous output.
 		$cloudflare = new CloudflareConfig();
-		if ( $cloudflare->hasCredentials() ) {
+		if ( $changed && $cloudflare->hasCredentials() ) {
 			$purge = ( new CloudflareIntegration( $cloudflare ) )->purgeAll();
 			WP_CLI::log( ! empty( $purge['success'] ) ? 'Purged the Cloudflare zone cache.' : 'Cloudflare cache purge did not complete — check the plugin Cloudflare screen.' );
 		}

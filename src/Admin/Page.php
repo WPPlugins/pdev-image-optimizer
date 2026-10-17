@@ -124,6 +124,9 @@ final class Page {
 			: array();
 
 		$old_settings = Settings::get();
+		if ( ! $this->canManageShared() ) {
+			$input['optimize_theme_images'] = $old_settings['optimize_theme_images'];
+		}
 		$new_settings = Settings::sanitize( $input );
 		$changed      = Settings::optimizationSignature( $old_settings ) !== Settings::optimizationSignature( $new_settings );
 		$optimize_now = isset( $_POST['optimize_after_save'] ) && '1' === sanitize_text_field( wp_unslash( $_POST['optimize_after_save'] ) );
@@ -133,7 +136,7 @@ final class Page {
 			update_option( Settings::REOPTIMIZE_OPTION, true, false );
 			Settings::resetOptimizationJob();
 			$cloudflare = new CloudflareConfig();
-			if ( $cloudflare->hasCredentials() ) {
+			if ( $cloudflare->hasCredentials() && $this->canManageShared() ) {
 				( new CloudflareIntegration( $cloudflare ) )->configure();
 			}
 		}
@@ -260,6 +263,7 @@ final class Page {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only tab routing.
 		$tab = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : 'settings';
 		$tab = in_array( $tab, array( 'settings', 'library', 'thumbnails', 'cleanup', 'cloudflare', 'status' ), true ) ? $tab : 'settings';
+		$tab = 'cloudflare' !== $tab || $this->canManageShared() ? $tab : 'settings';
 
 		echo '<div class="wrap pdev-image-optimizer-screen-title"><h1 class="screen-reader-text">' . esc_html__( 'Image Optimizer', 'pdev-image-optimizer' ) . '</h1><hr class="wp-header-end"></div>';
 
@@ -330,6 +334,9 @@ final class Page {
 			'cloudflare' => array( __( 'Cloudflare', 'pdev-image-optimizer' ), 'dashicons-cloud' ),
 			'status'     => array( __( 'System status', 'pdev-image-optimizer' ), 'dashicons-info-outline' ),
 		);
+		if ( ! $this->canManageShared() ) {
+			unset( $tabs['cloudflare'] );
+		}
 
 		echo '<nav class="pdev-image-optimizer-nav" aria-label="' . esc_attr__( 'Optimizer sections', 'pdev-image-optimizer' ) . '">';
 		foreach ( $tabs as $slug => $item ) {
@@ -389,7 +396,9 @@ final class Page {
 		echo '<section class="pdev-image-optimizer-card">';
 		$this->formatField( $settings );
 		$this->toggleField( $settings );
-		$this->themeImagesField( $settings );
+		if ( $this->canManageShared() ) {
+			$this->themeImagesField( $settings );
+		}
 		$this->sourcesField( $settings );
 		$this->qualityField( $settings );
 		$this->speedField( $settings );
@@ -491,6 +500,18 @@ final class Page {
 					$delivery_text    = __( 'Apache delivery rules are missing. Click Save settings below to create the PDEV Image Optimizer rules in the uploads .htaccess file. If this message remains visible, check whether the file is writable or contact your hosting provider.', 'pdev-image-optimizer' );
 					$delivery_actions = array( $this->saveSettingsAction() );
 					break;
+				case 'root_rules_conflict':
+					$delivery_type    = 'warning';
+					$delivery_text    = __( 'The site root .htaccess file has rewrite rules for the uploads or theme folder, for example from a media protection plugin. PDEV rules in that folder would disable them, so they were not written. Open System status, copy the Apache rules into the site root .htaccess file below those rules, then run the delivery test.', 'pdev-image-optimizer' );
+					$delivery_actions = array(
+						array(
+							'type'  => 'link',
+							'label' => __( 'Open Apache configuration', 'pdev-image-optimizer' ),
+							'url'   => $status_url . '#pdev-image-optimizer-apache-configuration',
+						),
+						$this->deliveryTestAction(),
+					);
+					break;
 				case 'theme_rules_missing':
 					$delivery_text    = __( 'Delivery rules for active theme images are missing. Click Save settings to create the PDEV Image Optimizer block in the active theme .htaccess file. If this message remains visible, check whether the theme directory is writable.', 'pdev-image-optimizer' );
 					$delivery_actions = array( $this->saveSettingsAction() );
@@ -505,7 +526,7 @@ final class Page {
 			ErrorLog::recordThrowable( $exception, 'delivery_status_check_failed' );
 		}
 
-		if ( null !== $delivery_test && in_array( $delivery_code, array( 'nginx', 'apache_rules_active' ), true ) ) {
+		if ( null !== $delivery_test && in_array( $delivery_code, array( 'nginx', 'root_rules_conflict', 'apache_rules_active' ), true ) ) {
 			$tested_timestamp = strtotime( $delivery_test['tested_at_utc'] );
 			$tested_label     = false !== $tested_timestamp
 				? wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $tested_timestamp )
@@ -1164,7 +1185,7 @@ final class Page {
 			'pdev-image-optimizer'
 		) . '</button></div></div></section>';
 
-		if ( $settings['optimize_theme_images'] ) {
+		if ( $settings['optimize_theme_images'] && $this->canManageShared() ) {
 			echo '<section class="pdev-image-optimizer-card pdev-image-optimizer-theme-library" data-pdev-image-optimizer-theme-library><div class="pdev-image-optimizer-card-heading"><div><h3>' . esc_html__( 'Active theme images', 'pdev-image-optimizer' ) . '</h3><p data-pdev-image-optimizer-theme-summary>' . esc_html__(
 				'Scanning the active theme directory…',
 				'pdev-image-optimizer'
@@ -1416,8 +1437,16 @@ final class Page {
 		echo '<button type="submit" class="button"' . ( $disabled ? ' disabled' : '' ) . ( '' !== $confirmation ? ' data-pdev-confirm="' . esc_attr( $confirmation ) . '"' : '' ) . '>' . esc_html( $label ) . '</button></form>';
 	}
 
+	/**
+	 * The Cloudflare zone and the theme directory are shared by every site in a
+	 * network, so only network admins may manage them on multisite.
+	 */
+	private function canManageShared(): bool {
+		return ! is_multisite() || current_user_can( 'manage_network_options' );
+	}
+
 	private function checkCloudflareAction( string $action ): void {
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! current_user_can( 'manage_options' ) || ! $this->canManageShared() ) {
 			wp_die( esc_html__( 'You are not allowed to manage Cloudflare integration.', 'pdev-image-optimizer' ), '', array( 'response' => 403 ) );
 		}
 
@@ -1520,6 +1549,13 @@ final class Page {
 			echo '</ol>';
 		}
 		echo '</section>';
+
+		if ( 'root_rules_conflict' === $rules->statusCode() ) {
+			echo '<section id="pdev-image-optimizer-apache-configuration" class="pdev-image-optimizer-card pdev-image-optimizer-nginx"><div class="pdev-image-optimizer-card-heading"><div><h3>' . esc_html__( 'Apache configuration', 'pdev-image-optimizer' ) . '</h3><p>' . esc_html__(
+				'The site root .htaccess file has its own rewrite rules for the uploads or theme folder, so PDEV did not write rules there: a separate .htaccess in that folder would silently disable them and could expose protected files. Add these rules to the site root .htaccess file below those rules, then run the delivery test.',
+				'pdev-image-optimizer'
+			) . '</p></div><button type="button" class="button" data-pdev-image-optimizer-copy>' . esc_html__( 'Copy configuration', 'pdev-image-optimizer' ) . '</button></div><pre data-pdev-image-optimizer-nginx>' . esc_html( $rules->rules() ) . '</pre></section>';
+		}
 
 		if ( $rules->isNginx() ) {
 			echo '<section id="pdev-image-optimizer-nginx-configuration" class="pdev-image-optimizer-card pdev-image-optimizer-nginx"><div class="pdev-image-optimizer-card-heading"><div><h3>' . esc_html__( 'Nginx configuration', 'pdev-image-optimizer' ) . '</h3><p>' . esc_html__(

@@ -18,6 +18,26 @@
 		});
 	});
 
+	// REST nonces expire after 12-24 h; fetch a fresh one from core and retry once.
+	const restFetch = async (url, init) => {
+		const send = () =>
+			fetch(url, { ...init, headers: { ...init.headers, 'X-WP-Nonce': window.pdevImageOptimizerAdmin.nonce } });
+		const response = await send();
+		if (response.status !== 403 || !window.ajaxurl) {
+			return response;
+		}
+		const details = await response.clone().json().catch(() => ({}));
+		if (details.code !== 'rest_cookie_invalid_nonce') {
+			return response;
+		}
+		const nonce = await fetch(`${window.ajaxurl}?action=rest-nonce`, { credentials: 'same-origin' });
+		if (!nonce.ok) {
+			return response;
+		}
+		window.pdevImageOptimizerAdmin.nonce = await nonce.text();
+		return send();
+	};
+
 	const form = document.querySelector('.pdev-image-optimizer-settings-form');
 	const quality = document.querySelector('[data-pdev-image-optimizer-quality]');
 	const qualityOutput = document.querySelector('[data-pdev-image-optimizer-quality-output]');
@@ -300,13 +320,10 @@
 		});
 
 		const request = async (method, body, endpoint = window.pdevImageOptimizerAdmin.endpoint) => {
-			const response = await fetch(endpoint, {
+			const response = await restFetch(endpoint, {
 				method,
 				credentials: 'same-origin',
-				headers: {
-					'Content-Type': 'application/json',
-					'X-WP-Nonce': window.pdevImageOptimizerAdmin.nonce,
-				},
+				headers: { 'Content-Type': 'application/json' },
 				body: body ? JSON.stringify(body) : undefined,
 			});
 			if (!response.ok) {
@@ -464,7 +481,7 @@
 				// 5xx / 429, or a dropped connection (status 0) while a batch is
 				// still running server-side, are transient: back off and retry.
 				const transient =
-					[429, 502, 503, 504].includes(status) || (status === 0 && jobRunning);
+					[429, 500, 502, 503, 504].includes(status) || (status === 0 && jobRunning);
 				if (transient && transientFailures < 3) {
 					transientFailures += 1;
 					const backoff = Math.min(15000, 3000 * 2 ** (transientFailures - 1));
@@ -675,19 +692,22 @@
 			removed: 0,
 			failed: 0,
 		};
+		// An interrupted run resumes from the last processed attachment ID.
+		let thumbnailMode = '';
+		let thumbnailCursor = 0;
 
 		const thumbnailRequest = async (method, body) => {
-			const response = await fetch(window.pdevImageOptimizerAdmin.thumbnailEndpoint, {
+			const response = await restFetch(window.pdevImageOptimizerAdmin.thumbnailEndpoint, {
 				method,
 				credentials: 'same-origin',
-				headers: {
-					'Content-Type': 'application/json',
-					'X-WP-Nonce': window.pdevImageOptimizerAdmin.nonce,
-				},
+				headers: { 'Content-Type': 'application/json' },
 				body: body ? JSON.stringify(body) : undefined,
 			});
 			if (!response.ok) {
-				throw new Error(`HTTP ${response.status}`);
+				const details = await response.json().catch(() => ({}));
+				const error = new Error(details.message || `HTTP ${response.status}`);
+				error.status = response.status;
+				throw error;
 			}
 			return response.json();
 		};
@@ -772,7 +792,11 @@
 				return;
 			}
 
-			resetThumbnailReport();
+			if (mode !== thumbnailMode || thumbnailCursor === 0) {
+				resetThumbnailReport();
+				thumbnailMode = mode;
+				thumbnailCursor = 0;
+			}
 			setThumbnailButtonsDisabled(true);
 			summary.textContent =
 				mode === 'scan'
@@ -780,17 +804,34 @@
 					: mode === 'missing'
 						? 'Generating missing thumbnails…'
 						: 'Regenerating all thumbnails…';
-			let offset = 0;
+			let retries = 0;
 
 			try {
-				while (offset < report.total) {
-					const result = await thumbnailRequest('POST', {
-						mode,
-						offset,
-						limit: mode === 'scan' ? 5 : 1,
-					});
-					offset = result.offset;
-					report.total = result.total;
+				for (;;) {
+					let result;
+					try {
+						result = await thumbnailRequest('POST', {
+							mode,
+							cursor: thumbnailCursor,
+							limit: mode === 'scan' ? 5 : 1,
+						});
+					} catch (error) {
+						// Same backoff as the bulk flow: wait out a busy lock, retry transient failures.
+						const status = Number(error?.status || 0);
+						const transient = status === 0 || status === 429 || status >= 500;
+						if ((status === 409 && retries < 15) || (transient && retries < 3)) {
+							retries += 1;
+							const backoff = status === 409 ? 8000 : Math.min(15000, 3000 * 2 ** (retries - 1));
+							const label = status === 0 ? 'connection interrupted' : `HTTP ${status}`;
+							appendThumbnailLog(`Server is temporarily busy (${label}). Retrying in ${backoff / 1000} s.`);
+							await new Promise((resolve) => window.setTimeout(resolve, backoff));
+							continue;
+						}
+						throw error;
+					}
+					retries = 0;
+					thumbnailCursor = result.cursor;
+					report.total = result.total ?? report.total;
 					report.processed += result.processed;
 					report.missing += result.missing;
 					report.missingAttachments += result.attachments_missing;
@@ -807,6 +848,7 @@
 					renderThumbnailReport();
 					summary.textContent = `${report.processed} of ${report.total} image attachments processed.`;
 					if (result.done) {
+						thumbnailCursor = 0;
 						break;
 					}
 					if (mode !== 'scan') {
@@ -826,6 +868,9 @@
 						? `${window.pdevImageOptimizerAdmin.i18n.failed} ${error.message}`
 						: window.pdevImageOptimizerAdmin.i18n.failed;
 				appendThumbnailLog(message, 'error');
+				if (thumbnailCursor > 0) {
+					appendThumbnailLog('Progress is saved — click the same button again to resume.');
+				}
 				summary.textContent = window.pdevImageOptimizerAdmin.i18n.failed;
 				renderThumbnailReport();
 			} finally {
@@ -936,9 +981,9 @@
 		};
 
 		const cleanupRequest = async (method, suffix = '', body = null) => {
-			const response = await fetch(`${window.pdevImageOptimizerAdmin.cleanupEndpoint}${suffix}`, {
+			const response = await restFetch(`${window.pdevImageOptimizerAdmin.cleanupEndpoint}${suffix}`, {
 				method,
-				headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': window.pdevImageOptimizerAdmin.nonce },
+				headers: { 'Content-Type': 'application/json' },
 				body: body ? JSON.stringify(body) : undefined,
 			});
 			const result = await response.json();

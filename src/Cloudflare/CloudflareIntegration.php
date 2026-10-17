@@ -57,8 +57,10 @@ final class CloudflareIntegration {
 			$this->config->updateStatus( array( 'purge_only_available' => false ) );
 			$this->purgeAll();
 		} else {
-			$purged = $this->purgeAll();
-			$this->config->updateStatus( array( 'purge_only_available' => $purged['success'] ) );
+			// Only probe the purge permission; a full purge here would wipe the
+			// whole zone on every save while the Cache Rule cannot be configured.
+			$probe = $this->client->purgeFiles( array( trailingslashit( (string) wp_upload_dir()['baseurl'] ) ) );
+			$this->config->updateStatus( array( 'purge_only_available' => $probe['success'] ) );
 		}
 
 		return $configured;

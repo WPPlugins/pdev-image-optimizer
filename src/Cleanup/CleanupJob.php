@@ -21,6 +21,7 @@ final class CleanupJob {
 			'missing_source'       => 0,
 			'inactive_format'      => 0,
 			'current_format'       => 0,
+			'stale_temp'           => 0,
 			'deleted'              => 0,
 			'freed_bytes'          => 0,
 			'skipped'              => 0,

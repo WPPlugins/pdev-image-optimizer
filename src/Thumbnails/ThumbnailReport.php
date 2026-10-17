@@ -26,10 +26,10 @@ final class ThumbnailReport {
 	/**
 	 * Invalidates a completed report when WordPress updates attachment metadata.
 	 *
-	 * @param array<string,mixed> $metadata Attachment metadata.
-	 * @return array<string,mixed>
+	 * @param array<string,mixed>|mixed $metadata Attachment metadata, unchecked by core.
+	 * @return array<string,mixed>|mixed
 	 */
-	public static function invalidateForMetadata( array $metadata ): array {
+	public static function invalidateForMetadata( mixed $metadata ): mixed {
 		self::invalidate();
 
 		return $metadata;

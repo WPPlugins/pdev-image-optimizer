@@ -5,7 +5,7 @@ Tags: image optimizer, image optimization, webp, avif, image compression
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.4.1
+Stable tag: 1.4.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -16,6 +16,8 @@ Speed up WordPress image delivery with local WebP and AVIF optimization. Free, p
 PDEV Image Optimizer helps reduce image size and improve WordPress page load performance by converting JPEG, PNG, GIF, and WebP images locally to modern WebP or AVIF formats.
 
 Optimize new uploads automatically or convert your existing Media Library in restartable batches. Smaller WebP and AVIF files can reduce image transfer size and improve page load performance, especially on image-heavy WordPress sites.
+
+During repeated metadata updates in one upload request, unchanged images whose converted result was not smaller are not encoded again. This reuse is request-local and checks source content and conversion settings; failed attempts remain retryable. Upload conversion still runs synchronously.
 
 Images never leave your server. There are no image limits, no external optimization service, no account, no subscription, and no PRO version.
 
@@ -174,11 +176,12 @@ Required for automatic delivery on Apache or LiteSpeed:
 
 * Apache-compatible rewrite support (`mod_rewrite`).
 * MIME support (`mod_mime`).
-* Header support (`mod_headers`).
+* Header support (`mod_headers`). Without it the rewrite rules stay inactive, so caches never store an optimized file without `Vary: Accept`.
 * `.htaccess` files must be allowed and processed for the uploads directory.
 * On Apache, this normally requires an appropriate `AllowOverride` setting.
 * The uploads directory or its existing `.htaccess` file must be writable by PHP when the plugin manages delivery rules.
 * When theme image optimization is enabled, the active theme directory must meet the same requirements.
+* If the site root `.htaccess` already has rewrite rules for the uploads or theme folder (for example a media protection plugin), PDEV does not write its own `.htaccess` there, because that would switch those rules off. System status shows the generated rules to add to the root `.htaccess` below the existing rules.
 
 Required for delivery on Nginx:
 
@@ -186,6 +189,7 @@ Required for delivery on Nginx:
 * Permission to add the generated `map` block to the `http` context.
 * Permission to add the generated `location` block to the correct `server` context.
 * Permission to test and reload Nginx after changing the configuration.
+* Server-level `add_header` directives (HSTS, CORS) are not inherited by the generated `location`; repeat them inside it. Deny rules for private upload folders must use `location ^~`.
 
 If you use managed hosting and do not have access to these settings, ask your hosting provider:
 
@@ -402,6 +406,10 @@ Thumbnail tools scan the Media Library for:
 
 They can create missing image sizes or fully regenerate thumbnails.
 
+Full regeneration rebuilds sizes from the original upload. If WordPress cannot generate every registered size, the previous thumbnails and metadata are kept.
+
+An interrupted regeneration continues from the last processed image when you click the same button again.
+
 Thumbnail regeneration itself does not create WebP or AVIF files. Run Media Library optimization afterward.
 
 = Can it optimize images stored in my WordPress theme? =
@@ -446,6 +454,8 @@ You can choose to remove:
 
 The cleanup previews the number and size of files before deletion.
 
+Scans save progress between batches of up to 500 directory entries. The panel requests the next batch automatically; WP-CLI also completes the preview before asking to delete files. A preview contains at most 20,000 candidates. When that limit is reached, delete the previewed batch and scan again. Unreadable directories are skipped with a warning. If files change during a scan, run another scan to refresh the preview.
+
 Only files whose name and location identify them as PDEV-generated are removed, for example `image.jpg.pio.webp`. A real source extension must precede `.pio.`, and the file must sit inside the uploads or active theme folder, so a file you happened to name `something.pio.webp` is always left alone.
 
 = What is removed when I uninstall the plugin? =
@@ -488,6 +498,8 @@ Automatic Cache Rule creation requires a zone-scoped API token with:
 * **Cache Purge: Purge**
 
 The standard Cloudflare WordPress token preset supports cache purge but does not include **Cache Settings: Edit**.
+
+The zone cache is purged automatically only after an optimization run that changed optimized files. On multisite, Cloudflare settings and actions are available to network administrators only.
 
 Credentials can optionally be defined in `wp-config.php`:
 
@@ -602,6 +614,30 @@ The support report is designed to omit URLs, credentials, personal data, full se
 
 == Changelog ==
 
+= 1.4.2 =
+
+* [Fixed] "Regenerate all thumbnails" now rebuilds sizes from the original upload instead of the `-scaled` or `-rotated` copy, so existing thumbnail URLs keep working and the original image stays linked to the attachment.
+* [Fixed] A failed thumbnail regeneration (editor, memory or resource limit) restores the previous metadata and no longer deletes existing thumbnails. Files shared with another attachment are never removed.
+* [Fixed] Thumbnail regeneration resumes from the last processed image after an interruption, retries a busy lock or transient server errors, and no longer slows down on large libraries.
+* [Security] Optimized WebP/AVIF files are removed when their source image is deleted, even while another image operation is running, and Apache/Nginx rules only serve an optimized file while its source still exists.
+* [Security] PDEV no longer writes rewrite rules into the uploads or theme `.htaccess` when the site root `.htaccess` has rewrite rules for that folder (for example media protection plugins); the rules are shown for manual placement instead.
+* [Security] On multisite, Cloudflare actions and theme image operations require network administrator rights.
+* [Fixed] Apache rewrite rules are active only when `mod_headers` is available, so caches never store an optimized variant without `Vary: Accept`. The delivery test also checks the `Vary` header.
+* [Fixed] The generated Nginx location is limited to the uploads and theme folders and documents how to keep server-level headers and private-folder deny rules.
+* [Fixed] Cloudflare zone cache is purged only after a run that changed optimized files; the purge permission check no longer purges the whole zone.
+* [Fixed] Deleting media no longer causes a fatal error when WordPress cannot initialize its filesystem, and non-array attachment metadata from other plugins no longer causes a fatal error.
+* [Fixed] Animated PNG (APNG) images are skipped instead of being converted to a static first frame.
+* [Fixed] Cleanup removes stale temporary files left by an interrupted conversion and works when the uploads folder is a symlink.
+* [Fixed] Multisite: cleanup and uninstall on the main site no longer touch subsite files, uninstall cleans every site, and network deactivation removes rules for every site.
+* [Fixed] Uninstall no longer stops halfway on an unreadable folder.
+* [Fixed] Bulk optimization retries HTTP 500 responses so the crash-skip logic can move past a failing image, and refreshes an expired REST nonce during long runs.
+* [Fixed] WP-CLI `optimize` reports a lost lock as an error instead of a fatal error.
+* [Performance] Media Library status uses a single aggregate query; theme image runs write their state once per batch and cache the theme status for five minutes.
+* [Performance] Failure tracking skips option updates for unchanged entries and avoids reading the failure list for empty batches.
+* [Performance] Automatic conversion avoids repeatedly encoding unchanged images whose optimized result was not smaller during successive metadata updates in the same upload request. Content changes and conversion errors remain retryable.
+* [Performance] Cleanup scans use resumable directory batches, skip unreadable directories with a warning, and stop at the preview limit instead of walking the remaining tree. WP-CLI completes the scan before reporting or requesting deletion.
+* [Performance] Media Library status reads only optimization signatures in bounded batches instead of loading all attachment metadata.
+
 = 1.4.1 =
 
 * [Fixed] Retried bulk starts retain their run identity and checkpoints; the last completed response can be replayed after a lost connection.
@@ -648,6 +684,9 @@ The support report is designed to omit URLs, credentials, personal data, full se
 * [Release] First public build.
 
 == Upgrade Notice ==
+
+= 1.4.2 =
+Fixes thumbnail regeneration deleting existing thumbnails, optimized files outliving deleted originals, media protection rules being bypassed, unnecessary full Cloudflare purges and several multisite issues. Server rules are refreshed automatically after updating.
 
 = 1.4.1 =
 Fixes interrupted and retried optimization, concurrent image operations, cleanup recovery, stale optimized variants and delivery checks. Requires MySQL/MariaDB GET_LOCK support on one database server. Save plugin settings after updating to refresh Apache/LiteSpeed rules.

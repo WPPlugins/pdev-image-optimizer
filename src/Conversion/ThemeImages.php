@@ -16,6 +16,8 @@ use Throwable;
 
 final class ThemeImages {
 
+	private const STATUS_CACHE = 'pdevio_theme_status';
+
 	private Converter $converter;
 
 	public function __construct( Converter $converter ) {
@@ -98,13 +100,26 @@ final class ThemeImages {
 
 	/** @return array{enabled:bool,total:int,optimized:int,pending:int,directory:string,writable:bool} */
 	public function status( bool $use_job_snapshot = false ): array {
-		$settings   = Settings::get();
+		$settings  = Settings::get();
+		$manifest  = $this->manifest();
+		$signature = Settings::signature();
+
+		// A full scan is cached briefly. The key covers the theme directory, the
+		// settings and the manifest, so a theme switch, conversion or cleanup
+		// invalidates it.
+		$encoded   = wp_json_encode( $manifest );
+		$cache_key = hash( 'sha256', $this->scanSignature() . '|' . $signature . '|' . ( is_string( $encoded ) ? $encoded : '' ) );
+		if ( ! $use_job_snapshot ) {
+			$cached = get_transient( self::STATUS_CACHE );
+			if ( is_array( $cached ) && ( $cached['key'] ?? '' ) === $cache_key ) {
+				return $cached['status'];
+			}
+		}
+
 		$root       = $this->directory();
 		$paths      = $settings['optimize_theme_images']
 			? ( $use_job_snapshot ? $this->jobPaths() : $this->scan() )
 			: array();
-		$manifest   = $this->manifest();
-		$signature  = Settings::signature();
 		$optimized  = 0;
 		$filesystem = Filesystem::instance();
 
@@ -120,7 +135,7 @@ final class ThemeImages {
 			}
 		}
 
-		return array(
+		$status = array(
 			'enabled'   => (bool) $settings['optimize_theme_images'],
 			'total'     => count( $paths ),
 			'optimized' => $optimized,
@@ -128,6 +143,18 @@ final class ThemeImages {
 			'directory' => $root,
 			'writable'  => $filesystem->is_dir( $root ) && $filesystem->is_writable( $root ),
 		);
+		if ( ! $use_job_snapshot ) {
+			set_transient(
+				self::STATUS_CACHE,
+				array(
+					'key'    => $cache_key,
+					'status' => $status,
+				),
+				5 * MINUTE_IN_SECONDS
+			);
+		}
+
+		return $status;
 	}
 
 	/** @return array<string,mixed> */
@@ -250,79 +277,79 @@ final class ThemeImages {
 		$filesystem      = Filesystem::instance();
 		$measured_paths  = array();
 		$converted_paths = array();
+		$scan            = get_option( Settings::THEME_SCAN_OPTION, array() );
 
-		foreach ( $paths as $path ) {
-			OperationLock::assertOwned();
-			$converted   = false;
-			$optimized   = false;
-			$item_errors = array();
-			try {
-				if ( $track_attempts ) {
-					$scan = get_option( Settings::THEME_SCAN_OPTION, array() );
-					$relative = $this->relativePath( $path );
-					$attempts = ( $scan['attempt_path'] ?? '' ) === $relative ? (int) ( $scan['attempt_count'] ?? 0 ) : 0;
-					if ( ! empty( $scan['crashed_paths'][ $relative ] ) || $attempts >= max( 1, (int) apply_filters( 'pdev_image_optimizer_max_attachment_attempts', 1 ) ) ) {
-						$scan['crashed_paths'][ $relative ] = true;
+		// The manifest and scan state are written once per batch. Only the attempt
+		// marker is saved before each encode, so a killed worker leaves it behind.
+		try {
+			foreach ( $paths as $path ) {
+				OperationLock::assertOwned();
+				$converted   = false;
+				$optimized   = false;
+				$item_errors = array();
+				try {
+					if ( $track_attempts ) {
+						$relative = $this->relativePath( $path );
+						$attempts = ( $scan['attempt_path'] ?? '' ) === $relative ? (int) ( $scan['attempt_count'] ?? 0 ) : 0;
+						if ( ! empty( $scan['crashed_paths'][ $relative ] ) || $attempts >= max( 1, (int) apply_filters( 'pdev_image_optimizer_max_attachment_attempts', 1 ) ) ) {
+							$scan['crashed_paths'][ $relative ] = true;
+							throw new \RuntimeException( __( 'This theme image was skipped because its previous conversion did not finish. Use Retry failed images to try again.', 'pdev-image-optimizer' ) );
+						}
+						$scan['attempt_path'] = $relative;
+						$scan['attempt_count'] = $attempts + 1;
 						update_option( Settings::THEME_SCAN_OPTION, $scan, false );
-						throw new \RuntimeException( __( 'This theme image was skipped because its previous conversion did not finish. Use Retry failed images to try again.', 'pdev-image-optimizer' ) );
 					}
-					$scan['attempt_path'] = $relative;
-					$scan['attempt_count'] = $attempts + 1;
-					update_option( Settings::THEME_SCAN_OPTION, $scan, false );
+					$converted = $this->converter->convertFile( $path, true );
+					++$result[ $converted ? 'converted' : 'skipped' ];
+					$manifest[ $this->relativePath( $path ) ] = array(
+						'signature' => $signature,
+						'mtime'     => (int) $filesystem->mtime( $path ),
+					);
+					$optimized                                = true;
+					++$result['optimized'];
+					$measured_paths[] = $path;
+					if ( $converted ) {
+						$converted_paths[] = $path;
+					}
+				} catch ( Throwable $exception ) {
+					unset( $manifest[ $this->relativePath( $path ) ] );
+					++$result['failed'];
+					$item_errors[]      = $exception->getMessage();
+					$result['errors'][] = $this->relativePath( $path ) . ': ' . $exception->getMessage();
+					if ( $exception instanceof ResourceLimitException ) {
+						ErrorLog::recordThrowable( $exception, 'image_resource_limit' );
+					}
 				}
-				$converted = $this->converter->convertFile( $path, true );
-				++$result[ $converted ? 'converted' : 'skipped' ];
-				$manifest[ $this->relativePath( $path ) ] = array(
-					'signature' => $signature,
-					'mtime'     => (int) $filesystem->mtime( $path ),
-				);
-				$optimized                                = true;
-				++$result['optimized'];
-				$measured_paths[] = $path;
-				if ( $converted ) {
-					$converted_paths[] = $path;
-				}
-			} catch ( Throwable $exception ) {
-				unset( $manifest[ $this->relativePath( $path ) ] );
-				++$result['failed'];
-				$item_errors[]      = $exception->getMessage();
-				$result['errors'][] = $this->relativePath( $path ) . ': ' . $exception->getMessage();
-				if ( $exception instanceof ResourceLimitException ) {
-					ErrorLog::recordThrowable( $exception, 'image_resource_limit' );
-				}
-			}
 
-			$item = array(
-				'type'      => 'theme',
-				'name'      => $this->relativePath( $path ),
-				'optimized' => $optimized,
-				'converted' => $converted ? 1 : 0,
-				'skipped'   => $optimized && ! $converted ? 1 : 0,
-				'errors'    => $item_errors,
-			);
-			$result['items'][] = $item;
-			OperationLock::assertOwned();
-			update_option( Settings::THEME_MANIFEST_OPTION, $manifest, false );
-			if ( $track_attempts ) {
-				( new FailureStore() )->update( array( $item ) );
-				$scan['attempt_path'] = '';
-				$scan['attempt_count'] = 0;
-				update_option( Settings::THEME_SCAN_OPTION, $scan, false );
-			} elseif ( $optimized ) {
-				$scan = get_option( Settings::THEME_SCAN_OPTION, array() );
-				if ( is_array( $scan ) && isset( $scan['paths'] ) ) {
+				$result['items'][] = array(
+					'type'      => 'theme',
+					'name'      => $this->relativePath( $path ),
+					'optimized' => $optimized,
+					'converted' => $converted ? 1 : 0,
+					'skipped'   => $optimized && ! $converted ? 1 : 0,
+					'errors'    => $item_errors,
+				);
+				if ( ! $track_attempts && $optimized && is_array( $scan ) ) {
 					unset( $scan['crashed_paths'][ $this->relativePath( $path ) ] );
 					if ( ( $scan['attempt_path'] ?? '' ) === $this->relativePath( $path ) ) {
 						$scan['attempt_path'] = '';
 						$scan['attempt_count'] = 0;
 					}
-					update_option( Settings::THEME_SCAN_OPTION, $scan, false );
 				}
+			}
+		} finally {
+			OperationLock::assertOwned();
+			update_option( Settings::THEME_MANIFEST_OPTION, $manifest, false );
+			if ( $track_attempts ) {
+				( new FailureStore() )->update( $result['items'] );
+				$scan['attempt_path'] = '';
+				$scan['attempt_count'] = 0;
+			}
+			if ( is_array( $scan ) && isset( $scan['paths'] ) ) {
+				update_option( Settings::THEME_SCAN_OPTION, $scan, false );
 			}
 		}
 		$result['storage'] = StorageStats::measurePaths( $measured_paths, $converted_paths );
-
-		update_option( Settings::THEME_MANIFEST_OPTION, $manifest, false );
 
 		return $result;
 	}

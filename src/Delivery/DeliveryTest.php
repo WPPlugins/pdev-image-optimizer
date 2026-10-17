@@ -126,6 +126,11 @@ final class DeliveryTest {
 				);
 			}
 
+			$vary = array_map( 'trim', explode( ',', strtolower( implode( ',', (array) wp_remote_retrieve_header( $response, 'vary' ) ) ) ) );
+			if ( ! in_array( 'accept', $vary, true ) ) {
+				throw new RuntimeException( __( 'The optimized image was served without a Vary: Accept header, so browser and CDN caches could store the wrong format. Make sure the server applies the PDEV header rules (mod_headers on Apache).', 'pdev-image-optimizer' ) );
+			}
+
 			$result = array(
 				'success'       => true,
 				'message'       => sprintf(

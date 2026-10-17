@@ -27,19 +27,24 @@ final class ApacheRules {
 
 		if ( $settings['optimize_theme_images'] ) {
 			$saved = $this->writeToDirectory( $theme ) && $saved;
-		} else {
+		} elseif ( ! is_multisite() ) {
+			// Other sites in a network may still use this theme directory.
 			$this->removeFromDirectory( $theme );
 		}
 
 		return $saved;
 	}
 
-	public function remove(): bool {
+	public function remove( bool $theme = true ): bool {
 		$upload  = wp_upload_dir();
 		$removed = true;
 
 		if ( ! empty( $upload['basedir'] ) ) {
 			$removed = $this->removeFromDirectory( wp_normalize_path( (string) $upload['basedir'] ) );
+		}
+
+		if ( ! $theme ) {
+			return $removed;
 		}
 
 		return $this->removeFromDirectory( wp_normalize_path( get_stylesheet_directory() ) ) && $removed;
@@ -79,6 +84,7 @@ final class ApacheRules {
 		return match ( $code ?? $this->statusCode() ) {
 			'nginx'               => __( 'Nginx configuration required', 'pdev-image-optimizer' ),
 			'apache_rules_missing' => __( 'Apache rules are not active', 'pdev-image-optimizer' ),
+			'root_rules_conflict' => __( 'Apache rules must be added to the site .htaccess manually', 'pdev-image-optimizer' ),
 			'theme_rules_missing' => __( 'Upload rules active; theme rules missing', 'pdev-image-optimizer' ),
 			default               => __( 'Apache rules active', 'pdev-image-optimizer' ),
 		};
@@ -95,11 +101,19 @@ final class ApacheRules {
 		$code           = $file && $filesystem->is_readable( $file ) ? $filesystem->get_contents( $file ) : '';
 		$uploads_active = is_string( $code ) && str_contains( $code, '# BEGIN ' . self::MARKER );
 
+		if ( $file && $this->rootRulesCover( wp_normalize_path( (string) $upload['basedir'] ) ) ) {
+			return 'root_rules_conflict';
+		}
+
 		if ( ! $uploads_active ) {
 			return 'apache_rules_missing';
 		}
 
 		if ( Settings::get()['optimize_theme_images'] ) {
+			if ( $this->rootRulesCover( wp_normalize_path( get_stylesheet_directory() ) ) ) {
+				return 'root_rules_conflict';
+			}
+
 			$theme_file = trailingslashit( get_stylesheet_directory() ) . '.htaccess';
 			$theme_code = $filesystem->is_readable( $theme_file ) ? $filesystem->get_contents( $theme_file ) : '';
 			if ( ! is_string( $theme_code ) || ! str_contains( $theme_code, '# BEGIN ' . self::MARKER ) ) {
@@ -118,6 +132,41 @@ final class ApacheRules {
 		return str_contains( $software, 'nginx' );
 	}
 
+	/**
+	 * Whether the site root .htaccess has rewrite rules for this directory or a
+	 * parent of it (e.g. a media protection plugin guarding wp-content/uploads).
+	 * A RewriteEngine in the directory's own .htaccess would stop Apache from
+	 * applying those rules there, so PDEV must not write one.
+	 */
+	public function rootRulesCover( string $directory ): bool {
+		if ( ! function_exists( 'get_home_path' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/file.php';
+		}
+
+		$home       = trailingslashit( wp_normalize_path( get_home_path() ) );
+		$file       = $home . '.htaccess';
+		$filesystem = Filesystem::instance();
+		$path       = str_starts_with( $directory, $home ) ? trim( substr( $directory, strlen( $home ) ), '/' ) : '';
+		$code       = '' !== $path && $filesystem->is_readable( $file ) ? $filesystem->get_contents( $file ) : '';
+		if ( ! is_string( $code ) || '' === $code ) {
+			return false;
+		}
+
+		$code = (string) preg_replace( '/^[ \t]*# BEGIN WordPress.*?^[ \t]*# END WordPress/ms', '', $code );
+		preg_match_all( '/^[ \t]*Rewrite(?:Rule|Cond)[ \t].*$/mi', str_replace( '\\', '', $code ), $lines );
+
+		do {
+			foreach ( $lines[0] as $line ) {
+				if ( false !== stripos( $line, $path ) ) {
+					return true;
+				}
+			}
+			$path = dirname( $path );
+		} while ( str_contains( $path, '/' ) );
+
+		return false;
+	}
+
 	public function rules(): string {
 		return implode( PHP_EOL, $this->lines() );
 	}
@@ -133,12 +182,17 @@ final class ApacheRules {
 			return array();
 		}
 
+		// Without mod_headers there is no Vary: Accept and caches could store the
+		// wrong variant, so the rewrite only runs when both modules are loaded.
 		$lines = array(
-			'<IfModule mod_rewrite.c>',
-			'  RewriteEngine On',
-			"  RewriteCond %{HTTP_ACCEPT} {$mime}",
-			"  RewriteCond %{REQUEST_FILENAME}.pio.{$format} -f",
-			"  RewriteRule ^(.+\\.({$extensions}))$ $1.pio.{$format} [NC,T={$mime},L]",
+			'<IfModule mod_headers.c>',
+			'  <IfModule mod_rewrite.c>',
+			'    RewriteEngine On',
+			"    RewriteCond %{HTTP_ACCEPT} {$mime}",
+			'    RewriteCond %{REQUEST_FILENAME} -f',
+			"    RewriteCond %{REQUEST_FILENAME}.pio.{$format} -f",
+			"    RewriteRule ^(.+\\.({$extensions}))$ $1.pio.{$format} [NC,T={$mime},L]",
+			'  </IfModule>',
 			'</IfModule>',
 			'<IfModule mod_mime.c>',
 			"  AddType {$mime} .{$format}",
@@ -167,6 +221,11 @@ final class ApacheRules {
 	}
 
 	private function writeToDirectory( string $directory ): bool {
+		if ( $this->rootRulesCover( $directory ) ) {
+			$this->removeFromDirectory( $directory );
+			return false;
+		}
+
 		$filesystem = Filesystem::instance();
 		if ( ! $filesystem->is_dir( $directory ) || ! $filesystem->is_writable( $directory ) ) {
 			return false;

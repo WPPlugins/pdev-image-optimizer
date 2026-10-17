@@ -41,7 +41,11 @@ final class FailureStore {
 
 	/** @param array<int,array<string,mixed>> $items */
 	public function update( array $items ): void {
+		if ( array() === $items ) {
+			return;
+		}
 		$state = $this->get();
+		$changed = false;
 
 		foreach ( $items as $item ) {
 			$type      = 'theme' === ( $item['type'] ?? '' ) ? 'theme' : 'attachment';
@@ -56,13 +60,20 @@ final class FailureStore {
 				}
 
 				if ( $optimized ) {
-					unset( $state['theme'][ $key ] );
+					if ( isset( $state['theme'][ $key ] ) ) {
+						unset( $state['theme'][ $key ] );
+						$changed = true;
+					}
 				} else {
-					$state['theme'][ $key ] = array(
+					$failure = array(
 						'type'   => 'theme',
 						'name'   => $key,
 						'errors' => $errors,
 					);
+					if ( ( $state['theme'][ $key ] ?? null ) !== $failure ) {
+						$state['theme'][ $key ] = $failure;
+						$changed = true;
+					}
 				}
 				continue;
 			}
@@ -74,18 +85,27 @@ final class FailureStore {
 
 			$key = (string) $id;
 			if ( $optimized ) {
-				unset( $state['attachments'][ $key ] );
+				if ( isset( $state['attachments'][ $key ] ) ) {
+					unset( $state['attachments'][ $key ] );
+					$changed = true;
+				}
 			} else {
-				$state['attachments'][ $key ] = array(
+				$failure = array(
 					'type'   => 'attachment',
 					'id'     => $id,
 					'name'   => $name,
 					'errors' => $errors,
 				);
+				if ( ( $state['attachments'][ $key ] ?? null ) !== $failure ) {
+					$state['attachments'][ $key ] = $failure;
+					$changed = true;
+				}
 			}
 		}
 
-		update_option( Settings::FAILURES_OPTION, $state, false );
+		if ( $changed ) {
+			update_option( Settings::FAILURES_OPTION, $state, false );
+		}
 	}
 
 	/** @return array{count:int,items:array<int,array<string,mixed>>} */

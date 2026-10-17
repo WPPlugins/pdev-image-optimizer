@@ -38,7 +38,7 @@ final class ThumbnailRoute {
 							'sanitize_callback' => 'sanitize_key',
 							'validate_callback' => static fn( string $value ): bool => in_array( $value, array( 'scan', 'missing', 'force' ), true ),
 						),
-						'offset' => array(
+						'cursor' => array(
 							'type'              => 'integer',
 							'default'           => 0,
 							'sanitize_callback' => 'absint',
@@ -81,19 +81,19 @@ final class ThumbnailRoute {
 
 	private function runBatch( WP_REST_Request $request ): WP_REST_Response {
 		$mode            = sanitize_key( (string) $request->get_param( 'mode' ) );
-		$offset          = absint( $request->get_param( 'offset' ) );
+		$cursor          = absint( $request->get_param( 'cursor' ) );
 		$requested_limit = $request->get_param( 'limit' );
 		$limit           = 'scan' === $mode
 			? max( 1, min( 5, absint( null !== $requested_limit ? $requested_limit : 5 ) ) )
 			: 1;
-		$total           = (int) $this->query( 0, 1 )->found_posts;
-		$query           = $this->query( $offset, $limit, false );
+		// Fetch one extra ID to know whether another batch follows; count only on the first batch.
+		$query           = $this->query( $cursor, $limit + 1, 0 === $cursor );
+		$ids             = array_slice( $query->posts, 0, $limit );
 		$items           = array();
 		$result          = array(
 			'mode'                 => $mode,
-			'offset'               => min( $total, $offset + count( $query->posts ) ),
-			'total'                => $total,
-			'done'                 => false,
+			'cursor'               => array() === $ids ? $cursor : (int) end( $ids ),
+			'done'                 => count( $query->posts ) <= $limit,
 			'processed'            => 0,
 			'attachments_missing'  => 0,
 			'missing'              => 0,
@@ -106,7 +106,11 @@ final class ThumbnailRoute {
 			'items'                => array(),
 		);
 
-		foreach ( $query->posts as $attachment_id ) {
+		if ( 0 === $cursor ) {
+			$result['total'] = (int) $query->found_posts;
+		}
+
+		foreach ( $ids as $attachment_id ) {
 			$item = $this->thumbnails->process( (int) $attachment_id, $mode );
 			++$result['processed'];
 			$result['missing']  += count( $item['missing'] );
@@ -131,40 +135,47 @@ final class ThumbnailRoute {
 		}
 
 		$result['items']                 = $items;
-		$result['done']                  = $result['offset'] >= $total;
 		$result['optimization_required'] = (bool) get_option( Settings::REOPTIMIZE_OPTION, false );
 
 		if ( 'scan' === $mode ) {
-			$result['request_offset'] = $offset;
+			$result['request_offset'] = $cursor;
 			ThumbnailReport::addBatch( $result );
 			unset( $result['request_offset'] );
-		} elseif ( 0 === $offset ) {
+		} elseif ( 0 === $cursor ) {
 			ThumbnailReport::invalidate();
 		}
 
 		return new WP_REST_Response( $result );
 	}
 
-	private function query( int $offset, int $limit, bool $count_total = true ): WP_Query {
+	private function query( int $cursor, int $limit, bool $count_total = true ): WP_Query {
+		global $wpdb;
+
 		$mime_types = $this->thumbnails->supportedMimeTypes();
 		if ( array() === $mime_types ) {
 			$mime_types = array( 'application/x-pdev-no-thumbnail-format' );
 		}
 
-		return new WP_Query(
-			array(
-				'post_type'              => 'attachment',
-				'post_status'            => 'inherit',
-				'post_mime_type'         => $mime_types,
-				'posts_per_page'         => $limit,
-				'offset'                 => $offset,
-				'fields'                 => 'ids',
-				'orderby'                => 'ID',
-				'order'                  => 'ASC',
-				'no_found_rows'          => ! $count_total,
-				'update_post_meta_cache' => false,
-				'update_post_term_cache' => false,
-			)
-		);
+		$where_filter = static fn( string $where ): string => $where . $wpdb->prepare( " AND {$wpdb->posts}.ID > %d", $cursor );
+
+		add_filter( 'posts_where', $where_filter );
+		try {
+			return new WP_Query(
+				array(
+					'post_type'              => 'attachment',
+					'post_status'            => 'inherit',
+					'post_mime_type'         => $mime_types,
+					'posts_per_page'         => $limit,
+					'fields'                 => 'ids',
+					'orderby'                => 'ID',
+					'order'                  => 'ASC',
+					'no_found_rows'          => ! $count_total,
+					'update_post_meta_cache' => false,
+					'update_post_term_cache' => false,
+				)
+			);
+		} finally {
+			remove_filter( 'posts_where', $where_filter );
+		}
 	}
 }
