@@ -5,7 +5,7 @@ Tags: image optimizer, image optimization, webp, avif, image compression
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.4.2
+Stable tag: 1.4.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -614,6 +614,11 @@ The support report is designed to omit URLs, credentials, personal data, full se
 
 == Changelog ==
 
+= 1.4.3 =
+
+* [Security] Imagick opens every source image with an explicit JPEG, PNG, GIF or WebP decoder chosen from the file content, so a disguised SVG, MSL or PostScript file is rejected instead of reaching a dangerous ImageMagick coder (CERT VU#580079).
+* [Added] System status warns when the server ImageMagick security policy does not block the MSL, PS, EPS or PDF coders, and the diagnostic report lists them.
+
 = 1.4.2 =
 
 * [Fixed] "Regenerate all thumbnails" now rebuilds sizes from the original upload instead of the `-scaled` or `-rotated` copy, so existing thumbnail URLs keep working and the original image stays linked to the attachment.
@@ -658,44 +663,7 @@ The support report is designed to omit URLs, credentials, personal data, full se
 * [Changed] Removed the database table that tracked generated files. A generated WebP or AVIF file is now identified only by its exact name (`image.jpg.pio.webp`) and its location inside the uploads or active theme folder. Cleanup and uninstall never remove a file unless a real source extension precedes `.pio.` in its name and it sits in a managed folder, so a file you happened to name `something.pio.webp` is always left alone. The old table is dropped automatically on update. New filter `pdev_image_optimizer_generated_roots` adds folders to the scan for sites that store media elsewhere.
 * [Changed] Overwriting a generated file no longer depends on a database record. Any file at the reserved `.pio.webp` or `.pio.avif` path derived from a real source image is treated as PDEV's own and refreshed normally.
 
-= 1.3.2 =
-
-* [Fixed] AVIF bulk optimization could stop with an "HTTP 409" error on some servers and never recover. A single image whose AVIF encode outruns the server's memory or time limit was killing the PHP worker before it could report a failure, so the job never advanced past that image and every retry hit it again and left the optimization lock stranded. That image is now detected after the first crash, recorded as a failed image, and skipped so the rest of the library finishes; AVIF batches also process one image at a time, the encoder runs at a bounded speed (filter `pdev_image_optimizer_avif_speed`), a batch the web server kills mid-request no longer holds the lock for 90 seconds (kept fresh while running, reclaimed within 45 seconds otherwise), and the optimizer waits out a busy lock or a dropped connection instead of failing immediately. The crash-skip threshold is adjustable through `pdev_image_optimizer_max_attachment_attempts`.
-* [Fixed] Large photos near the megapixel limit could fail with "cache resources exhausted" on Imagick. The Imagick pixel-cache limits are now large enough to process an image up to the safe megapixel cap, including its orientation pass, and stay adjustable through the `pdev_image_optimizer_imagick_resource_limits` filter.
-* [New] Filter `pdev_image_optimizer_preferred_driver` (`gd` or `imagick`) forces which encoder is tried first. The capability probe still runs, so forcing a driver that cannot encode the chosen format falls back to the other one.
-* [Fixed] After moving a site, migrating its database, or restoring from a backup, every previously generated file reported "a file with PDEV's reserved optimized-image name already exists and was not created by PDEV" and could not be optimized again. A valid WebP or AVIF sitting at the reserved `.pio` path is now treated as an earlier PDEV conversion and re-created normally (the hard refusal is kept only for a file that is not a valid image of the target format), and the ownership table is recreated automatically if a migration left it behind.
-* [Changed] A competing WebP or AVIF rewrite rule from another plugin - often left in `.htaccess` after that plugin is removed - no longer disables PDEV delivery. PDEV now installs its own rules regardless and shows a warning that names the competing block, says whether the plugin that created it is still active, tells you which `# BEGIN` / `# END` block to delete when it is not, and points to the live delivery test.
-* [Changed] Overview cleanup: removed the "View detailed status" button (it only opened System status, which repeats what Overview already shows); after a competing rewrite rule is detected, the live delivery test result now appears in the conflict block where the test button is, instead of only in the Image delivery row; and once that test passes, the loud competing-rule warning collapses to a short "delivery still works" note, leaving the details one click away.
-
-= 1.3.1 =
-
-* [Fixed] The 1.3.0 release package was incomplete: several class files were missing, which caused a fatal error (`Class "PDEV\ImageOptimizer\Rest\CleanupRoute" not found`) on sites that installed or updated to 1.3.0. This release ships the complete plugin.
-
-= 1.3.0 =
-
-* [Feature] Added registry-backed, preview-first cleanup for obsolete PDEV-generated WebP and AVIF files, with an optional "all generated files" mode that also clears the optimization state so images are regenerated.
-* [Feature] Added a "Delete generated files on uninstall" setting; when enabled, the uninstaller removes registered `.pio.webp` / `.pio.avif` files (best effort, time-limited) while never touching originals.
-* [Changed] Generated files now use the unambiguous `.pio.webp` and `.pio.avif` naming contract; legacy sidecars are no longer served or removed automatically.
-* [Security] Cleanup accepts no browser-supplied paths and revalidates exact registry ownership immediately before deletion.
-* [Fixed] The live delivery test no longer fails on a self-signed or mismatched certificate when the uploads URL is on this site's own host.
-
-= 1.2.1 =
-
-* [Release] First public build.
-
 == Upgrade Notice ==
 
-= 1.4.2 =
-Fixes thumbnail regeneration deleting existing thumbnails, optimized files outliving deleted originals, media protection rules being bypassed, unnecessary full Cloudflare purges and several multisite issues. Server rules are refreshed automatically after updating.
-
-= 1.4.1 =
-Fixes interrupted and retried optimization, concurrent image operations, cleanup recovery, stale optimized variants and delivery checks. Requires MySQL/MariaDB GET_LOCK support on one database server. Save plugin settings after updating to refresh Apache/LiteSpeed rules.
-
-= 1.4.0 =
-Adds WP-CLI support (`wp pdevio`), an Optimization speed setting for faster bulk conversion, "Force optimize all" and "Stop" buttons on the Media Library screen, and a clearer main screen. The internal table that tracked generated files is removed and dropped automatically; generated files are now recognised by name and location.
-
-= 1.3.2 =
-Fixes an HTTP 409 failure during AVIF bulk optimization, a "cache resources exhausted" failure on large photos, and a "reserved optimized-image name" failure after moving or migrating a site. A competing rewrite rule from another plugin now warns instead of disabling PDEV delivery.
-
-= 1.3.1 =
-Fixes a fatal error in 1.3.0 caused by missing files in the release package. Update as soon as possible if you installed or updated to 1.3.0.
+= 1.4.3 =
+Security hardening for CERT VU#580079 (ImageMagick): disguised SVG, MSL or PostScript files are rejected before conversion. System status now warns when the server ImageMagick policy allows risky coders.

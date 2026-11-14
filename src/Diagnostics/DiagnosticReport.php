@@ -271,7 +271,47 @@ final class DiagnosticReport {
 			'threads'      => \Imagick::getResourceLimit( \Imagick::RESOURCETYPE_THREAD ),
 		);
 
+		$data['risky_coders_allowed'] = $this->riskyCodersAllowed();
+
 		return $data;
+	}
+
+	/**
+	 * Coders behind VU#580079 that the server's ImageMagick policy does not block.
+	 * queryFormats() ignores the policy, so each coder is probed with a harmless
+	 * blob: only a policy denial (code 499) counts as blocked.
+	 *
+	 * @return string[]
+	 */
+	private function riskyCodersAllowed(): array {
+		$probes  = array(
+			'MSL' => '<?xml version="1.0" encoding="UTF-8"?><image/>',
+			'PS'  => "%!PS\nshowpage\n",
+			'EPS' => "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 1 1\nshowpage\n",
+			'PDF' => "%PDF-1.0\n",
+		);
+		$allowed = array();
+
+		foreach ( $probes as $coder => $blob ) {
+			if ( empty( \Imagick::queryFormats( $coder ) ) ) {
+				continue;
+			}
+
+			$image = new \Imagick();
+			try {
+				$image->setFormat( $coder );
+				$image->pingImageBlob( $blob );
+				$allowed[] = $coder;
+			} catch ( \ImagickException $exception ) {
+				if ( 499 !== $exception->getCode() ) {
+					$allowed[] = $coder;
+				}
+			} finally {
+				$image->clear();
+			}
+		}
+
+		return $allowed;
 	}
 
 	/** @param array<string,array<string,bool>> $capabilities

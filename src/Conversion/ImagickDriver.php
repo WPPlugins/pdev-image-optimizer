@@ -21,6 +21,12 @@ final class ImagickDriver implements DriverInterface {
 	private const DISK_LIMIT_BYTES   = 3221225472; // 3 GB.
 	private const TIME_LIMIT_SECONDS = 30;
 	private const THREAD_LIMIT       = 1;
+	private const CODERS             = array(
+		'image/jpeg' => 'jpeg',
+		'image/png'  => 'png',
+		'image/gif'  => 'gif',
+		'image/webp' => 'webp',
+	);
 	/** @var array<string,bool> */
 	private array $support_cache = array();
 
@@ -92,8 +98,15 @@ final class ImagickDriver implements DriverInterface {
 		$previous_limits = array();
 
 		try {
+			$info  = wp_getimagesize( $source );
+			$coder = self::CODERS[ is_array( $info ) ? (string) ( $info['mime'] ?? '' ) : '' ] ?? '';
+			if ( '' === $coder ) {
+				throw new RuntimeException( esc_html__( 'Image skipped: the file content is not a supported image.', 'pdev-image-optimizer' ) );
+			}
+
 			$this->applyResourceLimits( $previous_limits, $source );
-			$image = new \Imagick( $source );
+			// An explicit coder stops ImageMagick from sniffing the content into MSL, PostScript or SVG (VU#580079).
+			$image = new \Imagick( $coder . ':' . $source );
 
 			if ( $image->getNumberImages() > 1 ) {
 				throw new RuntimeException( esc_html__( 'Animated images are not supported.', 'pdev-image-optimizer' ) );

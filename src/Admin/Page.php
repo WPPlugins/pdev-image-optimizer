@@ -1509,6 +1509,17 @@ final class Page {
 		$this->renderOverview( $settings, $conflicts, $delivery_confirmed, 'full' );
 		$this->renderConflictBlocks( $conflicts, $delivery_confirmed, true );
 
+		$risky_coders = $report_data['image_processing']['imagick']['risky_coders_allowed'] ?? array();
+		if ( ! empty( $risky_coders ) ) {
+			echo '<div class="pdev-image-optimizer-alert is-warning"><span class="dashicons dashicons-warning"></span><div><strong>' . esc_html__( 'ImageMagick allows risky coders on this server', 'pdev-image-optimizer' ) . '</strong><p>' . esc_html(
+				sprintf(
+					/* translators: %s: comma-separated list of ImageMagick coder names. */
+					__( 'The ImageMagick security policy does not block: %s. PDEV Image Optimizer only ever opens files with the JPEG, PNG, GIF or WebP decoder, but WordPress and other plugins can still be exposed to the VU#580079 vulnerability. Ask your hosting provider to disable these coders in the ImageMagick policy.xml file.', 'pdev-image-optimizer' ),
+					implode( ', ', $risky_coders )
+				)
+			) . '</p></div></div>';
+		}
+
 		$download_url = admin_url( 'admin-post.php' );
 		$nonce        = wp_create_nonce( 'pdev_image_optimizer_download_diagnostic' );
 		echo '<section class="pdev-image-optimizer-card pdev-image-optimizer-diagnostic"><div class="pdev-image-optimizer-card-heading"><div><h3>' . esc_html__( 'System report', 'pdev-image-optimizer' ) . '</h3><p>' . esc_html__(
