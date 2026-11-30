@@ -107,6 +107,8 @@ function pdev_image_optimizer_uninstall_site( int $pdev_image_optimizer_deadline
 		array(
 			! empty( $pdev_image_optimizer_upload['basedir'] ) ? (string) $pdev_image_optimizer_upload['basedir'] : '',
 			get_stylesheet_directory(),
+			// The block moves to the site root .htaccess when root rules guard uploads; a network shares that file.
+			is_multisite() ? '' : get_home_path(),
 		)
 	);
 

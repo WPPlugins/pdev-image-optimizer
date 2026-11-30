@@ -140,8 +140,7 @@ final class Page {
 				( new CloudflareIntegration( $cloudflare ) )->configure();
 			}
 		}
-		$rules_saved = ( new ApacheRules() )->sync();
-		DeliveryTest::clear();
+		$rules_saved = $this->syncRules();
 		if ( $optimize_now ) {
 			set_transient( $this->autoStartTransientKey(), '1', 5 * MINUTE_IN_SECONDS );
 		}
@@ -157,6 +156,18 @@ final class Page {
 
 		wp_safe_redirect( $redirect );
 		exit;
+	}
+
+	private function syncRules(): bool {
+		$rules = new ApacheRules();
+		$saved = $rules->sync();
+		DeliveryTest::clear();
+		if ( $saved && $rules->usesRootFile() ) {
+			// Rules in the site root file sit next to someone else's; confirm at once that they are applied.
+			( new DeliveryTest() )->run();
+		}
+
+		return $saved;
 	}
 
 	public function saveCloudflare(): void {
@@ -181,8 +192,7 @@ final class Page {
 			}
 		}
 
-		( new ApacheRules() )->sync();
-		DeliveryTest::clear();
+		$this->syncRules();
 		$this->redirectCloudflare( $result );
 	}
 
@@ -194,8 +204,7 @@ final class Page {
 		}
 
 		$config->disconnect();
-		( new ApacheRules() )->sync();
-		DeliveryTest::clear();
+		$this->syncRules();
 		$this->redirectCloudflare( 'disconnected' );
 	}
 
@@ -435,7 +444,7 @@ final class Page {
 		$selected_label   = strtoupper( $selected_format );
 		$selected_drivers = array();
 		$wordpress_ready  = version_compare( get_bloginfo( 'version' ), '6.4', '>=' );
-		$php_ready        = version_compare( PHP_VERSION, '8.0', '>=' );
+		$php_ready        = version_compare( PHP_VERSION, '8.1', '>=' );
 		$sources_ready    = ! empty( $settings['source_formats'] );
 		$uploads_ready    = false;
 		$temporary_ready  = false;
@@ -502,7 +511,7 @@ final class Page {
 					break;
 				case 'root_rules_conflict':
 					$delivery_type    = 'warning';
-					$delivery_text    = __( 'The site root .htaccess file has rewrite rules for the uploads or theme folder, for example from a media protection plugin. PDEV rules in that folder would disable them, so they were not written. Open System status, copy the Apache rules into the site root .htaccess file below those rules, then run the delivery test.', 'pdev-image-optimizer' );
+					$delivery_text    = __( 'The site root .htaccess file has rewrite rules for the uploads or theme folder, for example from a media protection plugin. PDEV rules in that folder would disable them, so they belong at the end of the root file, but PDEV could not write to it (the file is read-only or shared by a multisite network). Open System status, copy the Apache rules to the end of the site root .htaccess file, then run the delivery test.', 'pdev-image-optimizer' );
 					$delivery_actions = array(
 						array(
 							'type'  => 'link',
@@ -518,7 +527,7 @@ final class Page {
 					break;
 				default:
 					$delivery_type    = 'ready';
-					$delivery_text    = __( 'Apache delivery rules were found in the uploads .htaccess file. Run the live delivery test to confirm that the server applies them.', 'pdev-image-optimizer' );
+					$delivery_text    = __( 'Apache delivery rules are in place. Run the live delivery test to confirm that the server applies them.', 'pdev-image-optimizer' );
 					$delivery_actions = array( $this->deliveryTestAction() );
 					break;
 			}
@@ -678,7 +687,7 @@ final class Page {
 				)
 				: sprintf(
 			/* translators: %s: installed PHP version. */
-					__( 'PHP %s is installed, but version 8.0 or newer is required. Change the PHP version in your hosting control panel or contact your hosting provider, then reload this page.', 'pdev-image-optimizer' ),
+					__( 'PHP %s is installed, but version 8.1 or newer is required. Change the PHP version in your hosting control panel or contact your hosting provider, then reload this page.', 'pdev-image-optimizer' ),
 					PHP_VERSION
 				),
 			$php_ready ? 'ready' : 'error'
@@ -1563,9 +1572,9 @@ final class Page {
 
 		if ( 'root_rules_conflict' === $rules->statusCode() ) {
 			echo '<section id="pdev-image-optimizer-apache-configuration" class="pdev-image-optimizer-card pdev-image-optimizer-nginx"><div class="pdev-image-optimizer-card-heading"><div><h3>' . esc_html__( 'Apache configuration', 'pdev-image-optimizer' ) . '</h3><p>' . esc_html__(
-				'The site root .htaccess file has its own rewrite rules for the uploads or theme folder, so PDEV did not write rules there: a separate .htaccess in that folder would silently disable them and could expose protected files. Add these rules to the site root .htaccess file below those rules, then run the delivery test.',
+				'The site root .htaccess file has its own rewrite rules for the uploads or theme folder. A separate .htaccess in that folder would silently disable them and could expose protected files, so PDEV keeps its rules at the end of the root file instead, but it could not write to that file. Add this block at the end of the site root .htaccess file, below every other rule, then run the delivery test.',
 				'pdev-image-optimizer'
-			) . '</p></div><button type="button" class="button" data-pdev-image-optimizer-copy>' . esc_html__( 'Copy configuration', 'pdev-image-optimizer' ) . '</button></div><pre data-pdev-image-optimizer-nginx>' . esc_html( $rules->rules() ) . '</pre></section>';
+			) . '</p></div><button type="button" class="button" data-pdev-image-optimizer-copy>' . esc_html__( 'Copy configuration', 'pdev-image-optimizer' ) . '</button></div><pre data-pdev-image-optimizer-nginx>' . esc_html( $rules->rootRules() ) . '</pre></section>';
 		}
 
 		if ( $rules->isNginx() ) {

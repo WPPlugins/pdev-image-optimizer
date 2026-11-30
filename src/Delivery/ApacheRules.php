@@ -21,26 +21,34 @@ final class ApacheRules {
 			return false;
 		}
 
-		$saved    = $this->writeToDirectory( wp_normalize_path( (string) $upload['basedir'] ) );
-		$settings = Settings::get();
-		$theme    = wp_normalize_path( get_stylesheet_directory() );
-
-		if ( $settings['optimize_theme_images'] ) {
-			$saved = $this->writeToDirectory( $theme ) && $saved;
-		} elseif ( ! is_multisite() ) {
+		if ( ! Settings::get()['optimize_theme_images'] && ! is_multisite() ) {
 			// Other sites in a network may still use this theme directory.
-			$this->removeFromDirectory( $theme );
+			$this->removeFromDirectory( wp_normalize_path( get_stylesheet_directory() ) );
 		}
 
-		return $saved;
+		$saved      = true;
+		$root_paths = array();
+		foreach ( $this->directories() as $directory ) {
+			$path = $this->rootPathFor( $directory );
+			if ( '' === $path ) {
+				$saved = $this->writeToDirectory( $directory ) && $saved;
+				continue;
+			}
+
+			$this->removeFromDirectory( $directory );
+			$root_paths[] = $path;
+		}
+
+		// A network shares one root file while formats are a per-site setting.
+		return is_multisite() ? $saved : $this->writeRoot( $root_paths ) && $saved;
 	}
 
 	public function remove( bool $theme = true ): bool {
 		$upload  = wp_upload_dir();
-		$removed = true;
+		$removed = is_multisite() || $this->writeRoot( array() );
 
 		if ( ! empty( $upload['basedir'] ) ) {
-			$removed = $this->removeFromDirectory( wp_normalize_path( (string) $upload['basedir'] ) );
+			$removed = $this->removeFromDirectory( wp_normalize_path( (string) $upload['basedir'] ) ) && $removed;
 		}
 
 		if ( ! $theme ) {
@@ -62,8 +70,9 @@ final class ApacheRules {
 			return false;
 		}
 
+		// insert_with_markers() puts one blank line before an appended block; take it back out.
 		$updated = preg_replace(
-			'/^[ \t]*# BEGIN PDEV Image Optimizer.*?^[ \t]*# END PDEV Image Optimizer[^\r\n]*(?:\r?\n)?/ms',
+			'/(?:^[ \t]*\r?\n)?^[ \t]*# BEGIN PDEV Image Optimizer.*?^[ \t]*# END PDEV Image Optimizer[^\r\n]*(?:\r?\n)?/ms',
 			'',
 			$code
 		);
@@ -95,29 +104,16 @@ final class ApacheRules {
 			return 'nginx';
 		}
 
-		$upload         = wp_upload_dir();
-		$filesystem     = Filesystem::instance();
-		$file           = ! empty( $upload['basedir'] ) ? trailingslashit( (string) $upload['basedir'] ) . '.htaccess' : '';
-		$code           = $file && $filesystem->is_readable( $file ) ? $filesystem->get_contents( $file ) : '';
-		$uploads_active = is_string( $code ) && str_contains( $code, '# BEGIN ' . self::MARKER );
-
-		if ( $file && $this->rootRulesCover( wp_normalize_path( (string) $upload['basedir'] ) ) ) {
-			return 'root_rules_conflict';
-		}
-
-		if ( ! $uploads_active ) {
-			return 'apache_rules_missing';
+		$upload  = wp_upload_dir();
+		$uploads = ! empty( $upload['basedir'] ) ? $this->directoryState( wp_normalize_path( (string) $upload['basedir'] ) ) : 'missing';
+		if ( 'active' !== $uploads ) {
+			return 'conflict' === $uploads ? 'root_rules_conflict' : 'apache_rules_missing';
 		}
 
 		if ( Settings::get()['optimize_theme_images'] ) {
-			if ( $this->rootRulesCover( wp_normalize_path( get_stylesheet_directory() ) ) ) {
-				return 'root_rules_conflict';
-			}
-
-			$theme_file = trailingslashit( get_stylesheet_directory() ) . '.htaccess';
-			$theme_code = $filesystem->is_readable( $theme_file ) ? $filesystem->get_contents( $theme_file ) : '';
-			if ( ! is_string( $theme_code ) || ! str_contains( $theme_code, '# BEGIN ' . self::MARKER ) ) {
-				return 'theme_rules_missing';
+			$theme = $this->directoryState( wp_normalize_path( get_stylesheet_directory() ) );
+			if ( 'active' !== $theme ) {
+				return 'conflict' === $theme ? 'root_rules_conflict' : 'theme_rules_missing';
 			}
 		}
 
@@ -139,20 +135,13 @@ final class ApacheRules {
 	 * applying those rules there, so PDEV must not write one.
 	 */
 	public function rootRulesCover( string $directory ): bool {
-		if ( ! function_exists( 'get_home_path' ) ) {
-			require_once ABSPATH . 'wp-admin/includes/file.php';
-		}
-
-		$home       = trailingslashit( wp_normalize_path( get_home_path() ) );
-		$file       = $home . '.htaccess';
-		$filesystem = Filesystem::instance();
-		$path       = str_starts_with( $directory, $home ) ? trim( substr( $directory, strlen( $home ) ), '/' ) : '';
-		$code       = '' !== $path && $filesystem->is_readable( $file ) ? $filesystem->get_contents( $file ) : '';
-		if ( ! is_string( $code ) || '' === $code ) {
+		$path = $this->relativePath( $directory );
+		$code = '' !== $path ? $this->rootCode() : '';
+		if ( '' === $code ) {
 			return false;
 		}
 
-		$code = (string) preg_replace( '/^[ \t]*# BEGIN WordPress.*?^[ \t]*# END WordPress/ms', '', $code );
+		$code = (string) preg_replace( '/^[ \t]*# BEGIN (WordPress|' . self::MARKER . ').*?^[ \t]*# END \1/ms', '', $code );
 		preg_match_all( '/^[ \t]*Rewrite(?:Rule|Cond)[ \t].*$/mi', str_replace( '\\', '', $code ), $lines );
 
 		do {
@@ -171,8 +160,23 @@ final class ApacheRules {
 		return implode( PHP_EOL, $this->lines() );
 	}
 
-	/** @return string[] */
-	private function lines(): array {
+	public function usesRootFile(): bool {
+		return ! is_multisite() && str_contains( $this->rootCode(), '# BEGIN ' . self::MARKER );
+	}
+
+	/** The marked block for the site root .htaccess, covering every folder the root rules guard. */
+	public function rootRules(): string {
+		$paths = array_filter( array_map( array( $this, 'relativePath' ), array_filter( $this->directories(), array( $this, 'rootRulesCover' ) ) ) );
+		$lines = array() === $paths ? array() : $this->lines( $paths );
+
+		return implode( PHP_EOL, array_merge( array( '# BEGIN ' . self::MARKER ), $lines, array( '# END ' . self::MARKER ) ) );
+	}
+
+	/**
+	 * @param string[] $root_paths Folders relative to the site root; empty for a block that lives in the folder itself.
+	 * @return string[]
+	 */
+	private function lines( array $root_paths = array() ): array {
 		$settings   = Settings::get();
 		$format     = $settings['output_format'];
 		$mime       = 'avif' === $format ? 'image/avif' : 'image/webp';
@@ -182,42 +186,151 @@ final class ApacheRules {
 			return array();
 		}
 
-		// Without mod_headers there is no Vary: Accept and caches could store the
-		// wrong variant, so the rewrite only runs when both modules are loaded.
-		$lines = array(
-			'<IfModule mod_headers.c>',
-			'  <IfModule mod_rewrite.c>',
-			'    RewriteEngine On',
-			"    RewriteCond %{HTTP_ACCEPT} {$mime}",
-			'    RewriteCond %{REQUEST_FILENAME} -f',
-			"    RewriteCond %{REQUEST_FILENAME}.pio.{$format} -f",
-			"    RewriteRule ^(.+\\.({$extensions}))$ $1.pio.{$format} [NC,T={$mime},L]",
-			'  </IfModule>',
-			'</IfModule>',
-			'<IfModule mod_mime.c>',
-			"  AddType {$mime} .{$format}",
-			'</IfModule>',
-			'<IfModule mod_headers.c>',
-			"  <FilesMatch \"(?i)\\.({$extensions})(\\.pio\\.{$format})?$\">",
-			'    Header merge Vary "Accept"',
-			'  </FilesMatch>',
-			'</IfModule>',
-		);
+		$headers = array( 'Header merge Vary "Accept"' );
+		if ( ! ( new CloudflareConfig() )->sharedCacheSafe() ) {
+			$headers[] = 'Header always set Cache-Control "private"';
+			$headers[] = 'Header always set X-LiteSpeed-Cache-Control "no-cache"';
+		}
 
-		$cloudflare = new CloudflareConfig();
-		if ( ! $cloudflare->sharedCacheSafe() ) {
-			array_splice(
-				$lines,
-				-2,
-				0,
+		if ( array() !== $root_paths ) {
+			// The root file serves the whole site, so both the rewrite and the headers
+			// name the folders. SetEnvIf runs again after the internal rewrite, which
+			// is why the pattern also accepts the optimized file name.
+			$folders = '(?:' . implode( '|', array_map( array( $this, 'quote' ), $root_paths ) ) . ')/';
+			$base    = $this->quote( trailingslashit( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ) );
+
+			return array_merge(
 				array(
-					'    Header always set Cache-Control "private"',
-					'    Header always set X-LiteSpeed-Cache-Control "no-cache"',
+					'<IfModule mod_headers.c>',
+					'  <IfModule mod_setenvif.c>',
+					'    <IfModule mod_rewrite.c>',
+					'      RewriteEngine On',
+					"      RewriteCond %{HTTP_ACCEPT} {$mime}",
+					'      RewriteCond %{REQUEST_FILENAME} -f',
+					"      RewriteCond %{REQUEST_FILENAME}.pio.{$format} -f",
+					"      RewriteRule ^({$folders}.+\\.({$extensions}))$ $1.pio.{$format} [NC,T={$mime},L]",
+					'    </IfModule>',
+					"    SetEnvIfNoCase Request_URI \"^{$base}{$folders}.+\\.({$extensions})(\\.pio\\.{$format})?$\" pdev_image_optimizer",
+				),
+				array_map( static fn( string $header ): string => "    {$header} env=pdev_image_optimizer", $headers ),
+				array(
+					'  </IfModule>',
+					'</IfModule>',
+					'<IfModule mod_mime.c>',
+					"  AddType {$mime} .{$format}",
+					'</IfModule>',
 				)
 			);
 		}
 
-		return $lines;
+		// Without mod_headers there is no Vary: Accept and caches could store the
+		// wrong variant, so the rewrite only runs when both modules are loaded.
+		return array_merge(
+			array(
+				'<IfModule mod_headers.c>',
+				'  <IfModule mod_rewrite.c>',
+				'    RewriteEngine On',
+				"    RewriteCond %{HTTP_ACCEPT} {$mime}",
+				'    RewriteCond %{REQUEST_FILENAME} -f',
+				"    RewriteCond %{REQUEST_FILENAME}.pio.{$format} -f",
+				"    RewriteRule ^(.+\\.({$extensions}))$ $1.pio.{$format} [NC,T={$mime},L]",
+				'  </IfModule>',
+				'</IfModule>',
+				'<IfModule mod_mime.c>',
+				"  AddType {$mime} .{$format}",
+				'</IfModule>',
+				'<IfModule mod_headers.c>',
+				"  <FilesMatch \"(?i)\\.({$extensions})(\\.pio\\.{$format})?$\">",
+			),
+			array_map( static fn( string $header ): string => "    {$header}", $headers ),
+			array(
+				'  </FilesMatch>',
+				'</IfModule>',
+			)
+		);
+	}
+
+	/** @return string[] Folders whose images PDEV serves: uploads, plus the active theme when enabled. */
+	private function directories(): array {
+		$upload      = wp_upload_dir();
+		$directories = empty( $upload['basedir'] ) ? array() : array( wp_normalize_path( (string) $upload['basedir'] ) );
+		if ( Settings::get()['optimize_theme_images'] ) {
+			$directories[] = wp_normalize_path( get_stylesheet_directory() );
+		}
+
+		return $directories;
+	}
+
+	private function quote( string $path ): string {
+		// phpcs:ignore WordPress.PHP.PregQuoteDelimiter.Missing -- Escapes for an Apache pattern, which has no delimiter.
+		return preg_quote( $path );
+	}
+
+	private function homePath(): string {
+		if ( ! function_exists( 'get_home_path' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/file.php';
+		}
+
+		return trailingslashit( wp_normalize_path( get_home_path() ) );
+	}
+
+	private function relativePath( string $directory ): string {
+		$home = $this->homePath();
+
+		return str_starts_with( $directory, $home ) ? trim( substr( $directory, strlen( $home ) ), '/' ) : '';
+	}
+
+	private function rootCode(): string {
+		$file       = $this->homePath() . '.htaccess';
+		$filesystem = Filesystem::instance();
+		$code       = $filesystem->is_readable( $file ) ? $filesystem->get_contents( $file ) : '';
+
+		return is_string( $code ) ? $code : '';
+	}
+
+	/** Root-relative path when this folder's rules belong in the site root .htaccess, otherwise ''. */
+	private function rootPathFor( string $directory ): string {
+		if ( is_multisite() || ! $this->rootRulesCover( $directory ) ) {
+			return '';
+		}
+
+		$path = $this->relativePath( $directory );
+
+		// A space or quote cannot be written into a rewrite pattern safely.
+		return 1 === preg_match( '/[\s"]/', $path ) ? '' : $path;
+	}
+
+	/** @return string 'active', 'missing', or 'conflict' when the rules must go into the root file by hand. */
+	private function directoryState( string $directory ): string {
+		if ( $this->rootRulesCover( $directory ) ) {
+			preg_match( '/^[ \t]*# BEGIN ' . self::MARKER . '.*?^[ \t]*# END ' . self::MARKER . '/ms', $this->rootCode(), $block );
+
+			return str_contains( $block[0] ?? '', $this->quote( $this->relativePath( $directory ) ) ) ? 'active' : 'conflict';
+		}
+
+		$filesystem = Filesystem::instance();
+		$file       = trailingslashit( $directory ) . '.htaccess';
+		$code       = $filesystem->is_readable( $file ) ? $filesystem->get_contents( $file ) : '';
+
+		return is_string( $code ) && str_contains( $code, '# BEGIN ' . self::MARKER ) ? 'active' : 'missing';
+	}
+
+	/** @param string[] $paths Root-relative folders; an empty list removes the block. */
+	private function writeRoot( array $paths ): bool {
+		$home = $this->homePath();
+		if ( array() === $paths ) {
+			return $this->removeFromDirectory( $home );
+		}
+
+		if ( ! Filesystem::instance()->is_writable( $home . '.htaccess' ) ) {
+			return false;
+		}
+
+		if ( ! function_exists( 'insert_with_markers' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/misc.php';
+		}
+
+		return insert_with_markers( $home . '.htaccess', self::MARKER, $this->lines( $paths ) );
 	}
 
 	private function writeToDirectory( string $directory ): bool {

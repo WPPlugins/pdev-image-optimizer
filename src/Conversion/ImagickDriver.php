@@ -85,7 +85,7 @@ final class ImagickDriver implements DriverInterface {
 
 			if ( null !== $previous_time ) {
 				try {
-					\Imagick::setResourceLimit( \Imagick::RESOURCETYPE_TIME, (int) $previous_time );
+					\Imagick::setResourceLimit( \Imagick::RESOURCETYPE_TIME, self::restorableLimit( $previous_time ) );
 				} catch ( \Throwable $exception ) {
 					unset( $exception );
 				}
@@ -192,10 +192,15 @@ final class ImagickDriver implements DriverInterface {
 	private function restoreResourceLimits( array $previous_limits ): void {
 		foreach ( $previous_limits as $type => $limit ) {
 			try {
-				\Imagick::setResourceLimit( (int) $type, (int) $limit );
+				\Imagick::setResourceLimit( (int) $type, self::restorableLimit( $limit ) );
 			} catch ( \ImagickException $exception ) {
 				unset( $exception );
 			}
 		}
+	}
+
+	/** ImageMagick 6 reports "no limit" as a float above PHP_INT_MAX, which (int) turns into 0: an instantly expired time limit that kills the process. */
+	private static function restorableLimit( int|float $limit ): int {
+		return $limit > PHP_INT_MAX ? PHP_INT_MAX : (int) $limit;
 	}
 }

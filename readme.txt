@@ -3,9 +3,9 @@ Contributors: grzegorzpuszka
 Donate link: https://ko-fi.com/puszkadev
 Tags: image optimizer, image optimization, webp, avif, image compression
 Requires at least: 6.4
-Tested up to: 7.1
-Requires PHP: 8.0
-Stable tag: 1.4.3
+Tested up to: 7.2
+Requires PHP: 8.1
+Stable tag: 1.5.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -165,7 +165,7 @@ Installing the plugin cannot add missing PHP extensions or override restrictions
 Required for image conversion:
 
 * WordPress 6.4 or newer.
-* PHP 8.0 or newer.
+* PHP 8.1 or newer.
 * Imagick or GD installed and enabled in PHP.
 * The selected image library must support the selected output format.
 * WebP support does not automatically mean AVIF support.
@@ -614,6 +614,13 @@ The support report is designed to omit URLs, credentials, personal data, full se
 
 == Changelog ==
 
+= 1.5.0 =
+
+* [Fixed] Media uploads no longer end with a server error 500 on ImageMagick 6: restoring an unlimited resource limit reset it to 0, which made ImageMagick abort the PHP process while WordPress created the next thumbnail.
+* [Changed] When the site root .htaccess has its own rewrite rules for the uploads or theme folder (for example media protection or a 404 rule for missing files), PDEV now adds its rules at the end of that file by itself, limited to those folders, instead of asking for manual placement. Manual placement remains only when the root file is not writable or on multisite.
+* [Changed] PHP 8.1 or newer is now required.
+* [Changed] Tested with WordPress 7.2 and PHP 8.4. Automatic conversion covers images processed in the browser (client-side media processing) in the Media Library, the media modal and the block editor: the original is converted on upload and all sub-sizes once WordPress finalizes the attachment.
+
 = 1.4.3 =
 
 * [Security] Imagick opens every source image with an explicit JPEG, PNG, GIF or WebP decoder chosen from the file content, so a disguised SVG, MSL or PostScript file is rejected instead of reaching a dangerous ImageMagick coder (CERT VU#580079).
@@ -654,16 +661,8 @@ The support report is designed to omit URLs, credentials, personal data, full se
 * [Fixed] Re-conversion removes an older optimized variant when the new result is not smaller than the source; failed removal is reported as an error.
 * [Fixed] The Cloudflare delivery test finds current sidecar names and validates both HTTP statuses, image MIME types and Vary: Accept headers.
 
-= 1.4.0 =
-
-* [New] WP-CLI support. Run bulk optimization, targeted conversion, generated-file cleanup, the live delivery test, and format or speed changes from the command line with `wp pdevio` (`optimize`, `convert`, `cleanup`, `status`, `test-delivery`, `set`). The `optimize` command shares the same lock as the admin screen, so a command-line run and a browser run never process the same images at once.
-* [New] Optimization speed setting (Conservative, Balanced, Fast) on the Settings screen. Bulk optimization now grows to larger batches with shorter pauses while the server keeps up, and still drops back to one image per request the moment a batch runs long or memory gets tight. Balanced is the new default. Shared hosting that sees timeouts can switch to Conservative; a VPS or dedicated server can use Fast. Filters `pdev_image_optimizer_max_batch_limit` and `pdev_image_optimizer_min_cooldown_ms` tune the ceilings further.
-* [New] "Force optimize all" button on the Media Library screen re-optimizes every image from the start, next to the normal button that resumes where it left off. A "Stop optimization" button pauses a run with its progress saved; the button then reads "Continue optimization".
-* [Changed] The main plugin screen is now a short summary: one line confirming that optimized images are being served, or only the checks that still need attention. The full diagnostic Overview moved to the top of the System status screen. When the live delivery test confirms visitors receive the optimized images, the summary is shown in green and a leftover competing rewrite rule from another plugin is treated as optional cleanup rather than a warning; the note about it now lives on System status.
-* [Changed] Removed the database table that tracked generated files. A generated WebP or AVIF file is now identified only by its exact name (`image.jpg.pio.webp`) and its location inside the uploads or active theme folder. Cleanup and uninstall never remove a file unless a real source extension precedes `.pio.` in its name and it sits in a managed folder, so a file you happened to name `something.pio.webp` is always left alone. The old table is dropped automatically on update. New filter `pdev_image_optimizer_generated_roots` adds folders to the scan for sites that store media elsewhere.
-* [Changed] Overwriting a generated file no longer depends on a database record. Any file at the reserved `.pio.webp` or `.pio.avif` path derived from a real source image is treated as PDEV's own and refreshed normally.
-
 == Upgrade Notice ==
 
-= 1.4.3 =
-Security hardening for CERT VU#580079 (ImageMagick): disguised SVG, MSL or PostScript files are rejected before conversion. System status now warns when the server ImageMagick policy allows risky coders.
+= 1.5.0 =
+Requires PHP 8.1 or newer. Compatible with WordPress 7.2, including client-side image processing in the Media Library.
+

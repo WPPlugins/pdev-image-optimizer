@@ -23,7 +23,7 @@ final class Settings {
 	public const SIDECAR_INDEX_DROPPED_OPTION = 'pdev_image_optimizer_sidecar_index_dropped';
 	public const CLEANUP_JOB_OPTION           = 'pdev_image_optimizer_cleanup_job';
 	public const RULES_VERSION_OPTION         = 'pdev_image_optimizer_rules_version';
-	public const RULES_VERSION                = '2';
+	public const RULES_VERSION                = '3';
 
 	public const OPTIMIZATION_SPEEDS = array( 'conservative', 'balanced', 'fast' );
 

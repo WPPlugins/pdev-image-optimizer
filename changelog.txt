@@ -1,5 +1,12 @@
 == Changelog ==
 
+= 1.5.0 =
+
+* [Fixed] Media uploads no longer end with a server error 500 on ImageMagick 6: restoring an unlimited resource limit reset it to 0, which made ImageMagick abort the PHP process while WordPress created the next thumbnail.
+* [Changed] When the site root .htaccess has its own rewrite rules for the uploads or theme folder (for example media protection or a 404 rule for missing files), PDEV now adds its rules at the end of that file by itself, limited to those folders, instead of asking for manual placement. Manual placement remains only when the root file is not writable or on multisite.
+* [Changed] PHP 8.1 or newer is now required.
+* [Changed] Tested with WordPress 7.2 and PHP 8.4. Automatic conversion covers images processed in the browser (client-side media processing) in the Media Library, the media modal and the block editor: the original is converted on upload and all sub-sizes once WordPress finalizes the attachment.
+
 = 1.4.3 =
 
 * [Security] Imagick opens every source image with an explicit JPEG, PNG, GIF or WebP decoder chosen from the file content, so a disguised SVG, MSL or PostScript file is rejected instead of reaching a dangerous ImageMagick coder (CERT VU#580079).

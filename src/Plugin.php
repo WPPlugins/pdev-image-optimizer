@@ -69,9 +69,9 @@ final class Plugin {
 	}
 
 	public static function activate(): void {
-		if ( version_compare( PHP_VERSION, '8.0', '<' ) ) {
+		if ( version_compare( PHP_VERSION, '8.1', '<' ) ) {
 			deactivate_plugins( plugin_basename( PDEV_IMAGE_OPTIMIZER_FILE ) );
-			wp_die( esc_html__( 'PDEV Image Optimizer requires PHP 8.0 or newer.', 'pdev-image-optimizer' ) );
+			wp_die( esc_html__( 'PDEV Image Optimizer requires PHP 8.1 or newer.', 'pdev-image-optimizer' ) );
 		}
 
 		if ( false === get_option( Settings::OPTION_NAME, false ) ) {
