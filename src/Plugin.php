@@ -4,6 +4,8 @@ namespace PDEV\ImageOptimizer;
 
 use PDEV\ImageOptimizer\Admin\Page;
 use PDEV\ImageOptimizer\Conversion\Converter;
+use PDEV\ImageOptimizer\Conversion\GeneratedFiles;
+use PDEV\ImageOptimizer\Conversion\ImagickDriver;
 use PDEV\ImageOptimizer\Delivery\ApacheRules;
 use PDEV\ImageOptimizer\Delivery\DeliveryTest;
 use PDEV\ImageOptimizer\Diagnostics\ErrorLog;
@@ -39,6 +41,8 @@ final class Plugin {
 		add_action( 'init', array( self::class, 'maybeUpgrade' ), 1 );
 		add_action( 'init', array( self::class, 'maybeDropLegacyIndex' ), 1 );
 		add_action( 'admin_enqueue_scripts', array( $page, 'enqueueAssets' ) );
+		add_action( 'admin_notices', array( $page, 'renderRepairNotice' ) );
+		add_action( 'admin_post_pdev_image_optimizer_dismiss_repair_notice', array( $page, 'dismissRepairNotice' ) );
 		add_action( 'admin_post_pdev_image_optimizer_save_settings', array( $page, 'saveSettings' ) );
 		add_action( 'admin_post_pdev_image_optimizer_download_diagnostic', array( $page, 'downloadDiagnosticReport' ) );
 		add_action( 'admin_post_pdev_image_optimizer_save_cloudflare', array( $page, 'saveCloudflare' ) );
@@ -76,6 +80,9 @@ final class Plugin {
 
 		if ( false === get_option( Settings::OPTION_NAME, false ) ) {
 			add_option( Settings::OPTION_NAME, Settings::defaults(), '', false );
+			// Uninstalling keeps generated files by default, so a reinstall can serve files damaged before 1.5.1.
+			$repair = ImagickDriver::usesImageMagick6() && ( new GeneratedFiles() )->exist();
+			update_option( Settings::REPAIR_NOTICE_DONE_OPTION, $repair ? Settings::REPAIR_RUNNING : 1, false );
 		}
 
 		self::dropLegacyIndexTable();
@@ -99,6 +106,7 @@ final class Plugin {
 		( new ApacheRules() )->sync();
 		DeliveryTest::clear();
 		update_option( Settings::REOPTIMIZE_OPTION, true, false );
+		update_option( Settings::REPAIR_NOTICE_DONE_OPTION, 1, false );
 		Settings::resetOptimizationJob();
 		update_option( Settings::SIDECAR_UPGRADE_OPTION, Settings::SIDECAR_NAMING_VERSION, false );
 	}
@@ -156,6 +164,7 @@ final class Plugin {
 	private static function deactivateSite( bool $remove_theme_rules ): void {
 		delete_option( Settings::THEME_SCAN_OPTION );
 		delete_option( Settings::CLEANUP_JOB_OPTION );
+		delete_option( Settings::CLEANUP_PROGRESS_OPTION );
 		Settings::resetOptimizationJob();
 		DeliveryTest::clear();
 		( new ApacheRules() )->remove( $remove_theme_rules );

@@ -6,6 +6,7 @@ use PDEV\ImageOptimizer\Cloudflare\CloudflareConfig;
 use PDEV\ImageOptimizer\Cloudflare\CloudflareIntegration;
 use PDEV\ImageOptimizer\Conflicts\ImageConflictDetector;
 use PDEV\ImageOptimizer\Conversion\Converter;
+use PDEV\ImageOptimizer\Conversion\ImagickDriver;
 use PDEV\ImageOptimizer\Delivery\ApacheRules;
 use PDEV\ImageOptimizer\Delivery\DeliveryTest;
 use PDEV\ImageOptimizer\Delivery\NginxRules;
@@ -76,6 +77,47 @@ final class Page {
 				),
 			)
 		);
+	}
+
+	/** Versions before 1.5.1 could save damaged files on ImageMagick 6; updating does not replace them. */
+	public function renderRepairNotice(): void {
+		$screen = get_current_screen();
+		if (
+			! $screen
+			|| ! in_array( $screen->id, array( 'dashboard', 'plugins', 'tools_page_' . self::SLUG ), true )
+			|| ! current_user_can( 'manage_options' )
+			|| 1 === (int) get_option( Settings::REPAIR_NOTICE_DONE_OPTION, 0 )
+			|| ! ImagickDriver::usesImageMagick6()
+			|| ( 'Imagick' !== $this->converter->activeDriverName( Settings::get()['output_format'] ) && ! ImagickDriver::hasPolicyTimeLimit() )
+		) {
+			return;
+		}
+
+		$action = Settings::REPAIR_RUNNING === get_option( Settings::REPAIR_NOTICE_DONE_OPTION, false )
+			? __( 'To replace the damaged files, open the Media library tab and finish optimizing all images.', 'pdev-image-optimizer' )
+			: __( 'To replace the damaged files, open the Media library tab and run “Force optimize all” once.', 'pdev-image-optimizer' );
+
+		printf(
+			'<div class="notice notice-warning"><p><strong>%1$s</strong></p><p>%2$s</p><p><a class="button button-primary" href="%3$s">%4$s</a> <a class="button" href="%5$s">%6$s</a></p></div>',
+			esc_html__( 'PDEV Image Optimizer: some optimized images may be damaged', 'pdev-image-optimizer' ),
+			esc_html( __( 'Versions before 1.5.1 could save optimized files with black areas or noise on servers with ImageMagick 6, like this one. The bug is fixed and your original images are intact.', 'pdev-image-optimizer' ) . ' ' . $action ),
+			esc_url( admin_url( 'tools.php?page=' . self::SLUG . '&tab=library' ) ),
+			esc_html__( 'Open Media library tab', 'pdev-image-optimizer' ),
+			esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=pdev_image_optimizer_dismiss_repair_notice' ), 'pdev_image_optimizer_dismiss_repair_notice' ) ),
+			esc_html__( 'Dismiss', 'pdev-image-optimizer' )
+		);
+	}
+
+	public function dismissRepairNotice(): void {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'You are not allowed to manage these settings.', 'pdev-image-optimizer' ), '', array( 'response' => 403 ) );
+		}
+
+		check_admin_referer( 'pdev_image_optimizer_dismiss_repair_notice' );
+		update_option( Settings::REPAIR_NOTICE_DONE_OPTION, 1, false );
+		$referer = wp_get_referer();
+		wp_safe_redirect( false !== $referer ? $referer : admin_url() );
+		exit;
 	}
 
 	public function downloadDiagnosticReport(): void {
@@ -511,7 +553,7 @@ final class Page {
 					break;
 				case 'root_rules_conflict':
 					$delivery_type    = 'warning';
-					$delivery_text    = __( 'The site root .htaccess file has rewrite rules for the uploads or theme folder, for example from a media protection plugin. PDEV rules in that folder would disable them, so they belong at the end of the root file, but PDEV could not write to it (the file is read-only or shared by a multisite network). Open System status, copy the Apache rules to the end of the site root .htaccess file, then run the delivery test.', 'pdev-image-optimizer' );
+					$delivery_text    = __( 'The site root .htaccess file has rewrite rules for the uploads or theme folder, for example from a media protection plugin. PIO rules in that folder would disable them, so they belong at the end of the root file, but PIO could not write to it (the file is read-only or shared by a multisite network). Open System status, copy the Apache rules to the end of the site root .htaccess file, then run the delivery test.', 'pdev-image-optimizer' );
 					$delivery_actions = array(
 						array(
 							'type'  => 'link',
@@ -769,8 +811,8 @@ final class Page {
 			$conflict_text = sprintf(
 			/* translators: %d: number of detected conflicts. */
 				_n(
-					'%d competing delivery rule was found alongside the PDEV rules. PDEV delivery still works; remove that rule, or turn off WebP, AVIF, CDN, offload, HTML replacement, or rewrite delivery in the plugin that created it, then run the live delivery test.',
-					'%d competing delivery rules were found alongside the PDEV rules. PDEV delivery still works; remove those rules, or turn off WebP, AVIF, CDN, offload, HTML replacement, or rewrite delivery in the plugins that created them, then run the live delivery test.',
+					'%d competing delivery rule was found alongside the PIO rules. PIO delivery still works; remove that rule, or turn off WebP, AVIF, CDN, offload, HTML replacement, or rewrite delivery in the plugin that created it, then run the live delivery test.',
+					'%d competing delivery rules were found alongside the PIO rules. PIO delivery still works; remove those rules, or turn off WebP, AVIF, CDN, offload, HTML replacement, or rewrite delivery in the plugins that created them, then run the live delivery test.',
 					$conflict_count,
 					'pdev-image-optimizer'
 				),
@@ -1081,7 +1123,7 @@ final class Page {
 	/** @param array<string,mixed> $settings */
 	private function uninstallField( array $settings ): void {
 		echo '<div class="pdev-image-optimizer-field"><div><h3>' . esc_html__( 'Delete generated files on uninstall', 'pdev-image-optimizer' ) . '</h3><p>' . esc_html__(
-			'When the plugin is uninstalled, also delete every generated .pio.webp and .pio.avif file recorded by PDEV. Original images, legacy sidecars, and unregistered files are never removed. Leave this off to keep the optimized files after uninstalling.',
+			'When the plugin is uninstalled, also delete every generated file named like image.jpg.pio.webp or image.jpg.pio.avif in the uploads and active theme folders. Original images and legacy sidecars are never removed. Leave this off to keep the optimized files after uninstalling.',
 			'pdev-image-optimizer'
 		) . '</p></div><label class="pdev-image-optimizer-toggle"><input type="checkbox" name="settings[delete_generated_on_uninstall]" value="1" ' . checked( ! empty( $settings['delete_generated_on_uninstall'] ), true, false ) . '><span></span><em>' . esc_html(
 			! empty( $settings['delete_generated_on_uninstall'] ) ? __( 'Enabled', 'pdev-image-optimizer' ) : __( 'Disabled', 'pdev-image-optimizer' )
@@ -1127,7 +1169,7 @@ final class Page {
 		$options = array(
 			'conservative' => array(
 				__( 'Conservative', 'pdev-image-optimizer' ),
-				__( 'One image per request with long pauses. Use it if your host times out or kills the optimization.', 'pdev-image-optimizer' ),
+				__( 'One or two images per request with longer pauses. Use it if your host times out or kills the optimization.', 'pdev-image-optimizer' ),
 			),
 			'balanced'     => array(
 				__( 'Balanced', 'pdev-image-optimizer' ),
@@ -1168,8 +1210,8 @@ final class Page {
 
 		echo '<section class="pdev-image-optimizer-page-heading"><div><h2>' . esc_html__( 'Optimize media library', 'pdev-image-optimizer' ) . '</h2><p>' . esc_html__( 'Process existing WordPress attachments in small, restartable batches.', 'pdev-image-optimizer' ) . '</p></div></section>';
 		if ( get_option( Settings::REOPTIMIZE_OPTION, false ) ) {
-			echo '<div class="pdev-image-optimizer-alert is-warning" data-pdev-image-optimizer-reoptimization-notice><span class="dashicons dashicons-update"></span><div><strong>' . esc_html__( 'The conversion settings have changed', 'pdev-image-optimizer' ) . '</strong><p>' . esc_html__(
-				'Previous WebP and AVIF sidecars are no longer served. Original images remain available until Media Library optimization generates the new PIO files.',
+			echo '<div class="pdev-image-optimizer-alert is-warning" data-pdev-image-optimizer-reoptimization-notice><span class="dashicons dashicons-update"></span><div><strong>' . esc_html__( 'Images need to be optimized', 'pdev-image-optimizer' ) . '</strong><p>' . esc_html__(
+				'The settings or image files have changed, or a full optimization has not finished. Run the optimization below to generate current WebP or AVIF files. Original images are never changed.',
 				'pdev-image-optimizer'
 			) . '</p></div></div>';
 		}
@@ -1326,11 +1368,11 @@ final class Page {
 
 		if ( $status['detected'] && ! $status['shared_cache_safe'] ) {
 			if ( $status['purge_only_available'] ) {
-				$protection_text = __( 'The API token can purge cache, but the WordPress token preset cannot manage Cache Rules. PDEV safely keeps negotiated image responses private. Add Cache Settings: Edit to enable automatic shared caching.', 'pdev-image-optimizer' );
+				$protection_text = __( 'The API token can purge cache, but the WordPress token preset cannot manage Cache Rules. PIO safely keeps negotiated image responses private. Add Cache Settings: Edit to enable automatic shared caching.', 'pdev-image-optimizer' );
 			} elseif ( ! $status['credentials_configured'] ) {
-				$protection_text = __( 'No API connection is required. PDEV keeps negotiated image responses private so Cloudflare cannot cache the wrong format, while optimized images continue to work normally from your server.', 'pdev-image-optimizer' );
+				$protection_text = __( 'No API connection is required. PIO keeps negotiated image responses private so Cloudflare cannot cache the wrong format, while optimized images continue to work normally from your server.', 'pdev-image-optimizer' );
 			} else {
-				$protection_text = __( 'Automatic Cloudflare configuration is not complete, so PDEV keeps negotiated image responses private. Check the connection summary below or disconnect the optional integration.', 'pdev-image-optimizer' );
+				$protection_text = __( 'Automatic Cloudflare configuration is not complete, so PIO keeps negotiated image responses private. Check the connection summary below or disconnect the optional integration.', 'pdev-image-optimizer' );
 			}
 			$safe_default = $status['purge_only_available'] || ! $status['credentials_configured'];
 			echo '<div class="pdev-image-optimizer-alert ' . ( $safe_default ? 'is-info' : 'is-warning' ) . '"><span class="dashicons dashicons-shield"></span><div><strong>' . esc_html__( 'Safe cache fallback is active', 'pdev-image-optimizer' ) . '</strong><p>' . esc_html( $protection_text ) . '</p></div></div>';
@@ -1352,7 +1394,7 @@ final class Page {
 		);
 		if ( $status['credentials_configured'] ) {
 			$checks[ __( 'API token', 'pdev-image-optimizer' ) ]                = $status['token_verified'] ? __( 'Verified', 'pdev-image-optimizer' ) : __( 'Not verified', 'pdev-image-optimizer' );
-			$checks[ __( 'PDEV Cache Rule', 'pdev-image-optimizer' ) ]          = $status['cache_rule_configured'] ? __( 'Configured', 'pdev-image-optimizer' ) : __( 'Not configured', 'pdev-image-optimizer' );
+			$checks[ __( 'PIO Cache Rule', 'pdev-image-optimizer' ) ]          = $status['cache_rule_configured'] ? __( 'Configured', 'pdev-image-optimizer' ) : __( 'Not configured', 'pdev-image-optimizer' );
 			$checks[ __( 'Cache purge access', 'pdev-image-optimizer' ) ]       = $status['purge_only_available'] || $status['last_purge_success'] ? __( 'Available', 'pdev-image-optimizer' ) : __( 'Not verified', 'pdev-image-optimizer' );
 			$checks[ __( 'Latest API configuration', 'pdev-image-optimizer' ) ] = $status['last_config_utc'] ? ( $status['cache_rule_configured'] ? __( 'Successful', 'pdev-image-optimizer' ) : __( 'Action required', 'pdev-image-optimizer' ) ) . ' (HTTP ' . $status['last_config_code'] . ') — ' . $status['last_config_utc'] : __( 'Not run', 'pdev-image-optimizer' );
 			$checks[ __( 'Configuration summary', 'pdev-image-optimizer' ) ]    = $status['configuration_summary'] ? $status['configuration_summary'] : __( 'Not available', 'pdev-image-optimizer' );
@@ -1370,7 +1412,7 @@ final class Page {
 		wp_nonce_field( 'pdev_image_optimizer_save_cloudflare' );
 		echo '<input type="hidden" name="action" value="pdev_image_optimizer_save_cloudflare">';
 		echo '<div class="pdev-image-optimizer-card-heading"><div><h3>' . esc_html__( 'Optional API connection', 'pdev-image-optimizer' ) . '</h3><p>' . esc_html__(
-			'PDEV works without an API connection. To enable automatic shared caching and cache purge, create a token in the Cloudflare dashboard, then enter its Zone ID and zone-scoped token with Cache Settings: Edit and Cache Purge: Purge. The standard WordPress preset supports purge only.',
+			'PIO works without an API connection. To enable automatic shared caching and cache purge, create a token in the Cloudflare dashboard, then enter its Zone ID and zone-scoped token with Cache Settings: Edit and Cache Purge: Purge. The standard WordPress preset supports purge only.',
 			'pdev-image-optimizer'
 		) . '</p></div></div>';
 		echo '<div class="pdev-image-optimizer-field"><div><h3>' . esc_html__( 'Zone ID', 'pdev-image-optimizer' ) . '</h3><p>' . esc_html__( 'The 32-character Zone ID from the Cloudflare domain overview.', 'pdev-image-optimizer' ) . '</p></div><input class="regular-text" type="text" name="cloudflare_zone_id" value="' . esc_attr(
@@ -1381,7 +1423,7 @@ final class Page {
 			'pdev-image-optimizer'
 		) . '</p></div><input class="regular-text" type="password" name="cloudflare_api_token" value="" placeholder="' . esc_attr( $has_token ? __( 'Token saved', 'pdev-image-optimizer' ) : __( 'Paste API token', 'pdev-image-optimizer' ) ) . '" autocomplete="new-password"' . ( $token_constant ? ' readonly' : '' ) . '></div>';
 		echo '<div class="pdev-image-optimizer-cloudflare-actions"><button type="submit" class="button button-primary"' . ( $status['credentials_configured'] ? ' data-pdev-confirm="' . esc_attr__(
-			'This updates the PDEV Cache Rule and purges the entire configured zone cache. Other Cache Rules are preserved. Continue?',
+			'This updates the PIO Cache Rule and purges the entire configured zone cache. Other Cache Rules are preserved. Continue?',
 			'pdev-image-optimizer'
 		) . '"' : '' ) . '>' . esc_html__( 'Save Cloudflare connection', 'pdev-image-optimizer' ) . '</button></div></form>';
 
@@ -1417,9 +1459,9 @@ final class Page {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Result of a nonce-protected admin-post action.
 		$result   = isset( $_GET['cloudflare_result'] ) ? sanitize_key( wp_unslash( $_GET['cloudflare_result'] ) ) : '';
 		$messages = array(
-			'configured'              => array( 'success', __( 'The Free-compatible PDEV Cache Rule was configured and the zone cache was purged.', 'pdev-image-optimizer' ) ),
-			'configured_purge_failed' => array( 'warning', __( 'The PDEV Cache Rule was configured, but the cache purge needs attention. Check Cache Purge: Purge permission and the status below.', 'pdev-image-optimizer' ) ),
-			'purge_only'              => array( 'warning', __( 'The token is valid and cache purge works, but the WordPress preset does not include Cache Settings: Edit. PDEV will continue in safe origin-only mode.', 'pdev-image-optimizer' ) ),
+			'configured'              => array( 'success', __( 'The Free-compatible PIO Cache Rule was configured and the zone cache was purged.', 'pdev-image-optimizer' ) ),
+			'configured_purge_failed' => array( 'warning', __( 'The PIO Cache Rule was configured, but the cache purge needs attention. Check Cache Purge: Purge permission and the status below.', 'pdev-image-optimizer' ) ),
+			'purge_only'              => array( 'warning', __( 'The token is valid and cache purge works, but the WordPress preset does not include Cache Settings: Edit. PIO will continue in safe origin-only mode.', 'pdev-image-optimizer' ) ),
 			'saved'                   => array( 'success', __( 'Cloudflare settings were saved.', 'pdev-image-optimizer' ) ),
 			'disconnected'            => array( 'success', __( 'Cloudflare integration was disconnected.', 'pdev-image-optimizer' ) ),
 			'test_passed'             => array( 'success', __( 'Cloudflare delivery compatibility test passed.', 'pdev-image-optimizer' ) ),
@@ -1529,6 +1571,10 @@ final class Page {
 			) . '</p></div></div>';
 		}
 
+		if ( ! empty( $report_data['image_processing']['imagick']['policy_time_limit'] ) ) {
+			echo '<div class="pdev-image-optimizer-alert is-warning"><span class="dashicons dashicons-warning"></span><div><strong>' . esc_html__( 'Imagick is not used on this server', 'pdev-image-optimizer' ) . '</strong><p>' . esc_html__( 'The ImageMagick 6 policy.xml file sets a time limit. When it expires, ImageMagick saves damaged images without reporting an error, so PDEV Image Optimizer uses GD instead when it is available. To use Imagick, ask your hosting provider to remove the "time" resource limit from policy.xml.', 'pdev-image-optimizer' ) . '</p></div></div>';
+		}
+
 		$download_url = admin_url( 'admin-post.php' );
 		$nonce        = wp_create_nonce( 'pdev_image_optimizer_download_diagnostic' );
 		echo '<section class="pdev-image-optimizer-card pdev-image-optimizer-diagnostic"><div class="pdev-image-optimizer-card-heading"><div><h3>' . esc_html__( 'System report', 'pdev-image-optimizer' ) . '</h3><p>' . esc_html__(
@@ -1572,7 +1618,7 @@ final class Page {
 
 		if ( 'root_rules_conflict' === $rules->statusCode() ) {
 			echo '<section id="pdev-image-optimizer-apache-configuration" class="pdev-image-optimizer-card pdev-image-optimizer-nginx"><div class="pdev-image-optimizer-card-heading"><div><h3>' . esc_html__( 'Apache configuration', 'pdev-image-optimizer' ) . '</h3><p>' . esc_html__(
-				'The site root .htaccess file has its own rewrite rules for the uploads or theme folder. A separate .htaccess in that folder would silently disable them and could expose protected files, so PDEV keeps its rules at the end of the root file instead, but it could not write to that file. Add this block at the end of the site root .htaccess file, below every other rule, then run the delivery test.',
+				'The site root .htaccess file has its own rewrite rules for the uploads or theme folder. A separate .htaccess in that folder would silently disable them and could expose protected files, so PIO keeps its rules at the end of the root file instead, but it could not write to that file. Add this block at the end of the site root .htaccess file, below every other rule, then run the delivery test.',
 				'pdev-image-optimizer'
 			) . '</p></div><button type="button" class="button" data-pdev-image-optimizer-copy>' . esc_html__( 'Copy configuration', 'pdev-image-optimizer' ) . '</button></div><pre data-pdev-image-optimizer-nginx>' . esc_html( $rules->rootRules() ) . '</pre></section>';
 		}

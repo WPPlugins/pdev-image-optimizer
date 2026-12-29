@@ -32,7 +32,9 @@ function pdev_image_optimizer_uninstall_site( int $pdev_image_optimizer_deadline
 	delete_option( 'pdev_image_optimizer_sidecar_upgrade' );
 	delete_option( 'pdev_image_optimizer_sidecar_index_dropped' );
 	delete_option( 'pdev_image_optimizer_cleanup_job' );
+	delete_option( 'pdev_image_optimizer_cleanup_progress' );
 	delete_option( 'pdev_image_optimizer_rules_version' );
+	delete_option( 'pdev_image_optimizer_repair_notice_done' );
 	delete_transient( 'pdevio_theme_status' );
 	delete_option( 'pdev_image_optimizer_cloudflare_settings' );
 	delete_option( 'pdev_image_optimizer_cloudflare_token' );
@@ -41,8 +43,9 @@ function pdev_image_optimizer_uninstall_site( int $pdev_image_optimizer_deadline
 
 	/*
 	 * Generated files are kept unless the operator opted in. Deletion is time-boxed
-	 * and touches only files named like image.jpg.pio.webp inside the uploads or
-	 * active theme folders, never originals or files without a source extension.
+	 * and touches only files named like image.jpg.pio.webp, or temporary files of an
+	 * interrupted conversion, inside the uploads or active theme folders, never
+	 * originals or files without a source extension.
 	 */
 	if ( $pdev_image_optimizer_delete_generated ) {
 		$pdev_image_optimizer_upload   = wp_upload_dir();
@@ -81,7 +84,7 @@ function pdev_image_optimizer_uninstall_site( int $pdev_image_optimizer_deadline
 					if ( ! $pdev_image_optimizer_file instanceof SplFileInfo || ! $pdev_image_optimizer_file->isFile() ) {
 						continue;
 					}
-					if ( preg_match( '/\.(jpe?g|png|gif|webp)\.pio\.(webp|avif)$/iD', $pdev_image_optimizer_file->getPathname() ) ) {
+					if ( preg_match( '/\.(jpe?g|png|gif|webp)\.(pio\.(webp|avif)|pio-[a-z0-9]{6}\.tmp)$/iD', $pdev_image_optimizer_file->getPathname() ) ) {
 						wp_delete_file( $pdev_image_optimizer_file->getPathname() );
 					}
 				}

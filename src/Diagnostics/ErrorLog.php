@@ -187,6 +187,6 @@ final class ErrorLog {
 		$message = (string) preg_replace( '/\b[^\s\/:]+\.(?:avif|gif|jpe?g|png|svg|webp)\b/i', '[image]', $message );
 		$message = sanitize_text_field( $message );
 
-		return strlen( $message ) > 1000 ? substr( $message, 0, 997 ) . '...' : $message;
+		return mb_strlen( $message ) > 1000 ? mb_substr( $message, 0, 997 ) . '...' : $message;
 	}
 }

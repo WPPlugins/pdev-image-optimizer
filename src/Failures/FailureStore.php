@@ -2,6 +2,7 @@
 
 namespace PDEV\ImageOptimizer\Failures;
 
+use PDEV\ImageOptimizer\Conversion\AttachmentFiles;
 use PDEV\ImageOptimizer\Settings;
 
 final class FailureStore {
@@ -117,6 +118,23 @@ final class FailureStore {
 			'count' => count( $items ),
 			'items' => $items,
 		);
+	}
+
+	/** Whether another run could still convert a failed image. Attachments without files on disk never can. */
+	public function hasConvertible(): bool {
+		$state = $this->get();
+		if ( array() !== $state['theme'] ) {
+			return true;
+		}
+
+		$files = new AttachmentFiles();
+		foreach ( $state['attachments'] as $failure ) {
+			if ( array() !== $files->get( (int) $failure['id'] ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/** @param array<int,array<string,mixed>> $requested

@@ -95,8 +95,8 @@ final class ImageConflictDetector {
 					'marker' => $marker,
 					'state'  => $active ? 'active' : 'stale',
 					'reason' => $active
-						? 'The plugin that owns these rules is still active and they may take precedence over PDEV delivery. Turn its WebP or AVIF delivery off, or use it instead of PDEV.'
-						: 'Rules left behind by a plugin that is no longer active. They may take precedence over PDEV delivery until the block is removed.',
+						? 'The plugin that owns these rules is still active and they may take precedence over PIO delivery. Turn its WebP or AVIF delivery off, or use it instead of PIO.'
+						: 'Rules left behind by a plugin that is no longer active. They may take precedence over PIO delivery until the block is removed.',
 				);
 				$matched     = true;
 				break;
@@ -109,7 +109,7 @@ final class ImageConflictDetector {
 					'source' => $source,
 					'marker' => '',
 					'state'  => 'active',
-					'reason' => 'Rewrite rules outside the PDEV block negotiate a modern image format and may take precedence over PDEV delivery.',
+					'reason' => 'Rewrite rules outside the PIO block negotiate a modern image format and may take precedence over PIO delivery.',
 				);
 			}
 		}

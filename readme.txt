@@ -5,7 +5,7 @@ Tags: image optimizer, image optimization, webp, avif, image compression
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 1.5.0
+Stable tag: 1.5.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -13,7 +13,7 @@ Speed up WordPress image delivery with local WebP and AVIF optimization. Free, p
 
 == Description ==
 
-PDEV Image Optimizer helps reduce image size and improve WordPress page load performance by converting JPEG, PNG, GIF, and WebP images locally to modern WebP or AVIF formats.
+PDEV Image Optimizer (PIO) helps reduce image size and improve WordPress page load performance by converting JPEG, PNG, GIF, and WebP images locally to modern WebP or AVIF formats.
 
 Optimize new uploads automatically or convert your existing Media Library in restartable batches. Smaller WebP and AVIF files can reduce image transfer size and improve page load performance, especially on image-heavy WordPress sites.
 
@@ -54,7 +54,7 @@ It can:
 * Optionally optimize supported images from the active theme.
 * Scan for missing or obsolete thumbnails.
 * Regenerate missing or all registered thumbnail sizes.
-* Preview and clean obsolete PDEV-generated optimized files.
+* Preview and clean obsolete PIO-generated optimized files.
 * Show storage savings and estimated transfer savings.
 * Detect conflicting image plugins and rewrite rules.
 * Test whether optimized images are actually delivered to visitors.
@@ -78,8 +78,8 @@ You only need to choose:
 * Restartable bulk optimization of the existing Media Library.
 * Optional optimization of supported images from the active theme.
 * Thumbnail scan, missing-thumbnail repair, full regeneration, and obsolete-file cleanup.
-* Cleanup that previews count and size before deleting only files whose name and location mark them as PDEV-generated (`image.jpg.pio.webp`).
-* Cleanup modes for obsolete generated files or all PDEV-generated optimized files.
+* Cleanup that previews count and size before deleting only files whose name and location mark them as PIO-generated (`image.jpg.pio.webp`).
+* Cleanup modes for obsolete generated files or all PIO-generated optimized files.
 * Adjustable optimization speed, from a conservative shared-hosting profile to a fast profile for a VPS or dedicated server.
 * Per-image safety limits that skip unsafe files without stopping the complete optimization job.
 * WP-CLI command `wp pdevio` for optimization, targeted conversion, cleanup, status, the live delivery test, and format or speed changes.
@@ -181,7 +181,7 @@ Required for automatic delivery on Apache or LiteSpeed:
 * On Apache, this normally requires an appropriate `AllowOverride` setting.
 * The uploads directory or its existing `.htaccess` file must be writable by PHP when the plugin manages delivery rules.
 * When theme image optimization is enabled, the active theme directory must meet the same requirements.
-* If the site root `.htaccess` already has rewrite rules for the uploads or theme folder (for example a media protection plugin), PDEV does not write its own `.htaccess` there, because that would switch those rules off. System status shows the generated rules to add to the root `.htaccess` below the existing rules.
+* If the site root `.htaccess` already has rewrite rules for the uploads or theme folder (for example a media protection plugin), PIO does not write its own `.htaccess` there, because that would switch those rules off. System status shows the generated rules to add to the root `.htaccess` below the existing rules.
 
 Required for delivery on Nginx:
 
@@ -219,11 +219,11 @@ Additional GD protection:
 
 Additional Imagick protection:
 
-* Memory limit: **128 MB**.
-* Memory-map limit: **256 MB**.
-* Temporary disk limit: **512 MB**.
-* Processing time limit: **30 seconds**.
+* Memory limit: **256 MB**.
+* Memory-map limit: **1 GB**.
+* Temporary disk limit: **3 GB**.
 * Thread limit: **1 thread**.
+* No time limit. If the server's ImageMagick 6 `policy.xml` sets one, PDEV Image Optimizer uses GD instead, because ImageMagick 6 can save damaged images after the limit expires.
 
 These values are safety ceilings, not resource reservations.
 
@@ -231,7 +231,7 @@ The server or hosting account may enforce lower limits. Increasing a PHP or plug
 
 = Safe and restartable bulk optimization =
 
-Media Library optimization starts with one WordPress attachment per request and may use two only after several fast batches.
+Media Library optimization starts with one WordPress attachment per request. After several fast batches it may use up to 2, 4, or 6, depending on the Optimization speed setting. AVIF always uses one.
 
 Slow or memory-heavy batches automatically return to one attachment.
 
@@ -393,7 +393,7 @@ PDEV Image Optimizer skips sources:
 * Wider or taller than 16,384 pixels.
 * Larger than 25 megapixels.
 
-GD and Imagick also have separate memory, time, disk, and thread safeguards described in **Hosting resource protection and image limits**.
+GD and Imagick also have separate memory, disk, and thread safeguards described in **Hosting resource protection and image limits**.
 
 A skipped attachment remains unchanged and is listed as an error instead of silently exhausting server resources.
 
@@ -445,18 +445,18 @@ The **Storage savings** card shows the disk space used by optimized sidecars and
 
 Yes.
 
-**Optimized file cleanup** can scan PDEV-generated optimized files before deleting anything.
+**Optimized file cleanup** can scan PIO-generated optimized files before deleting anything.
 
 You can choose to remove:
 
 * Obsolete generated files.
-* All PDEV-generated optimized files.
+* All PIO-generated optimized files.
 
 The cleanup previews the number and size of files before deletion.
 
 Scans save progress between batches of up to 500 directory entries. The panel requests the next batch automatically; WP-CLI also completes the preview before asking to delete files. A preview contains at most 20,000 candidates. When that limit is reached, delete the previewed batch and scan again. Unreadable directories are skipped with a warning. If files change during a scan, run another scan to refresh the preview.
 
-Only files whose name and location identify them as PDEV-generated are removed, for example `image.jpg.pio.webp`. A real source extension must precede `.pio.`, and the file must sit inside the uploads or active theme folder, so a file you happened to name `something.pio.webp` is always left alone.
+Only files whose name and location identify them as PIO-generated are removed, for example `image.jpg.pio.webp`. A real source extension must precede `.pio.`, and the file must sit inside the uploads or active theme folder, so a file you happened to name `something.pio.webp` is always left alone.
 
 = What is removed when I uninstall the plugin? =
 
@@ -614,10 +614,25 @@ The support report is designed to omit URLs, credentials, personal data, full se
 
 == Changelog ==
 
+= 1.5.1 =
+
+* [Fixed] Optimized images could be saved with black areas, color bands or noise when Imagick had been running in the same PHP process for more than 30 seconds, most often on ImageMagick 6. PIO no longer sets an Imagick time limit, because ImageMagick reports a successful conversion after the limit expires. To replace files that are already damaged, run "Force optimize all" once after updating.
+* [Fixed] The System status screen and the diagnostic report no longer end with a server error 500 on ImageMagick 6 servers that do not block the MSL coder.
+* [Fixed] On ImageMagick 6, PIO lifts a time limit set by another plugin during its own conversions and uses GD instead of Imagick when the server policy enforces one. System status explains it.
+* [Fixed] Photos rotated by their EXIF data are saved upright. Imagick ignored the rotation, so originals from a phone could appear sideways, and GD turned mirrored photos the wrong way. To replace existing files, run "Force optimize all" once after updating.
+* [Fixed] Large images no longer fail in Imagick right after a PIO conversion in the same request, for example when WordPress creates thumbnails. PIO restored an unlimited disk limit incorrectly.
+* [Fixed] Long error messages with non-Latin characters are saved in the plugin error log.
+* [Fixed] "Retry failed images" waits for another image operation to finish instead of stopping.
+* [Fixed] The option to delete generated files on uninstall also removes temporary files left by an interrupted conversion.
+* [Fixed] The diagnostic report shows the real 256 MB Imagick memory limit, and the settings, Media Library and readme texts match what the plugin does.
+* [Added] Sites that converted images with ImageMagick 6 see a notice about replacing damaged files until all images are optimized again or the notice is dismissed. Attachments whose files are missing from the server do not keep it open.
+* [Performance] Cleanup no longer rewrites the whole file list after every deleted batch.
+* [Changed] Tested with PHP 8.5. Removed GD calls deprecated in that version.
+
 = 1.5.0 =
 
 * [Fixed] Media uploads no longer end with a server error 500 on ImageMagick 6: restoring an unlimited resource limit reset it to 0, which made ImageMagick abort the PHP process while WordPress created the next thumbnail.
-* [Changed] When the site root .htaccess has its own rewrite rules for the uploads or theme folder (for example media protection or a 404 rule for missing files), PDEV now adds its rules at the end of that file by itself, limited to those folders, instead of asking for manual placement. Manual placement remains only when the root file is not writable or on multisite.
+* [Changed] When the site root .htaccess has its own rewrite rules for the uploads or theme folder (for example media protection or a 404 rule for missing files), PIO now adds its rules at the end of that file by itself, limited to those folders, instead of asking for manual placement. Manual placement remains only when the root file is not writable or on multisite.
 * [Changed] PHP 8.1 or newer is now required.
 * [Changed] Tested with WordPress 7.2 and PHP 8.4. Automatic conversion covers images processed in the browser (client-side media processing) in the Media Library, the media modal and the block editor: the original is converted on upload and all sub-sizes once WordPress finalizes the attachment.
 
@@ -632,7 +647,7 @@ The support report is designed to omit URLs, credentials, personal data, full se
 * [Fixed] A failed thumbnail regeneration (editor, memory or resource limit) restores the previous metadata and no longer deletes existing thumbnails. Files shared with another attachment are never removed.
 * [Fixed] Thumbnail regeneration resumes from the last processed image after an interruption, retries a busy lock or transient server errors, and no longer slows down on large libraries.
 * [Security] Optimized WebP/AVIF files are removed when their source image is deleted, even while another image operation is running, and Apache/Nginx rules only serve an optimized file while its source still exists.
-* [Security] PDEV no longer writes rewrite rules into the uploads or theme `.htaccess` when the site root `.htaccess` has rewrite rules for that folder (for example media protection plugins); the rules are shown for manual placement instead.
+* [Security] PIO no longer writes rewrite rules into the uploads or theme `.htaccess` when the site root `.htaccess` has rewrite rules for that folder (for example media protection plugins); the rules are shown for manual placement instead.
 * [Security] On multisite, Cloudflare actions and theme image operations require network administrator rights.
 * [Fixed] Apache rewrite rules are active only when `mod_headers` is available, so caches never store an optimized variant without `Vary: Accept`. The delivery test also checks the `Vary` header.
 * [Fixed] The generated Nginx location is limited to the uploads and theme folders and documents how to keep server-level headers and private-folder deny rules.
@@ -663,6 +678,6 @@ The support report is designed to omit URLs, credentials, personal data, full se
 
 == Upgrade Notice ==
 
-= 1.5.0 =
-Requires PHP 8.1 or newer. Compatible with WordPress 7.2, including client-side image processing in the Media Library.
+= 1.5.1 =
+Fixes optimized images saved with black areas or noise, mostly with ImageMagick 6, and phone photos saved sideways. After updating, run "Force optimize all" once to replace damaged files. Requires PHP 8.1 or newer.
 

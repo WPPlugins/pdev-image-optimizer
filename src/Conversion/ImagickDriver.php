@@ -19,9 +19,10 @@ final class ImagickDriver implements DriverInterface {
 	private const MEMORY_LIMIT_BYTES = 268435456;  // 256 MB.
 	private const MAP_LIMIT_BYTES    = 1073741824; // 1 GB.
 	private const DISK_LIMIT_BYTES   = 3221225472; // 3 GB.
-	private const TIME_LIMIT_SECONDS = 30;
 	private const THREAD_LIMIT       = 1;
-	private const CODERS             = array(
+	// Imagick passes limits as floats: PHP_INT_MAX rounds up to 2^63, which ImageMagick reads as a negative limit.
+	private const NO_LIMIT = PHP_INT_MAX >> 1;
+	private const CODERS   = array(
 		'image/jpeg' => 'jpeg',
 		'image/png'  => 'png',
 		'image/gif'  => 'gif',
@@ -32,6 +33,31 @@ final class ImagickDriver implements DriverInterface {
 
 	public function name(): string {
 		return 'Imagick';
+	}
+
+	public static function usesImageMagick6(): bool {
+		return class_exists( '\Imagick' ) && \Imagick::getVersion()['versionNumber'] < 0x700;
+	}
+
+	/**
+	 * Whether the server's policy.xml sets a time limit on ImageMagick 6. The limit counts from the first
+	 * use in the PHP process and cannot be lifted, so later conversions would silently lose pixels.
+	 */
+	public static function hasPolicyTimeLimit(): bool {
+		if ( ! self::usesImageMagick6() ) {
+			return false;
+		}
+
+		$limit = \Imagick::getResourceLimit( \Imagick::RESOURCETYPE_TIME );
+		if ( $limit >= self::NO_LIMIT ) {
+			return false;
+		}
+
+		\Imagick::setResourceLimit( \Imagick::RESOURCETYPE_TIME, self::NO_LIMIT );
+		$limited = \Imagick::getResourceLimit( \Imagick::RESOURCETYPE_TIME ) < self::NO_LIMIT;
+		\Imagick::setResourceLimit( \Imagick::RESOURCETYPE_TIME, self::restorableLimit( $limit ) );
+
+		return $limited;
 	}
 
 	public function supports( string $format ): bool {
@@ -54,17 +80,12 @@ final class ImagickDriver implements DriverInterface {
 	}
 
 	private function canEncode( string $format ): bool {
-		$image         = null;
-		$previous_time = null;
+		$image = null;
 
 		try {
-			if ( empty( \Imagick::queryFormats( strtoupper( $format ) ) ) ) {
+			if ( self::hasPolicyTimeLimit() || empty( \Imagick::queryFormats( strtoupper( $format ) ) ) ) {
 				return false;
 			}
-
-			$previous_time = \Imagick::getResourceLimit( \Imagick::RESOURCETYPE_TIME );
-			$probe_limit   = $previous_time > 0 ? min( $previous_time, 5 ) : 5;
-			\Imagick::setResourceLimit( \Imagick::RESOURCETYPE_TIME, (int) $probe_limit );
 
 			$image = new \Imagick();
 			$image->newImage( 1, 1, new \ImagickPixel( 'white' ) );
@@ -82,14 +103,6 @@ final class ImagickDriver implements DriverInterface {
 				$image->clear();
 				$image->destroy();
 			}
-
-			if ( null !== $previous_time ) {
-				try {
-					\Imagick::setResourceLimit( \Imagick::RESOURCETYPE_TIME, self::restorableLimit( $previous_time ) );
-				} catch ( \Throwable $exception ) {
-					unset( $exception );
-				}
-			}
 		}
 	}
 
@@ -105,6 +118,11 @@ final class ImagickDriver implements DriverInterface {
 			}
 
 			$this->applyResourceLimits( $previous_limits, $source );
+			if ( self::usesImageMagick6() ) {
+				// Another plugin may have set a time limit earlier in this PHP process.
+				$previous_limits[ \Imagick::RESOURCETYPE_TIME ] = \Imagick::getResourceLimit( \Imagick::RESOURCETYPE_TIME );
+				\Imagick::setResourceLimit( \Imagick::RESOURCETYPE_TIME, self::NO_LIMIT );
+			}
 			// An explicit coder stops ImageMagick from sniffing the content into MSL, PostScript or SVG (VU#580079).
 			$image = new \Imagick( $coder . ':' . $source );
 
@@ -112,8 +130,8 @@ final class ImagickDriver implements DriverInterface {
 				throw new RuntimeException( esc_html__( 'Animated images are not supported.', 'pdev-image-optimizer' ) );
 			}
 
-			if ( method_exists( $image, 'autoOrientImage' ) ) {
-				$image->autoOrientImage();
+			if ( method_exists( $image, 'autoOrient' ) ) {
+				$image->autoOrient();
 			}
 
 			$profiles = $image->getImageProfiles( '*', true );
@@ -152,7 +170,7 @@ final class ImagickDriver implements DriverInterface {
 	 * AVIF encoder speed passed to libaom through Imagick's `heic:speed` option.
 	 *
 	 * Higher is faster. The encoder's slow default can push a single large image
-	 * past the per-file time limit, which stalls a bulk batch long enough for the
+	 * past the web server timeout, which stalls a bulk batch long enough for the
 	 * web server to drop the connection and leave the job lock held. 0-9.
 	 */
 	private static function avifSpeed(): int {
@@ -167,20 +185,24 @@ final class ImagickDriver implements DriverInterface {
 				\Imagick::RESOURCETYPE_MEMORY => self::MEMORY_LIMIT_BYTES,
 				\Imagick::RESOURCETYPE_MAP    => self::MAP_LIMIT_BYTES,
 				\Imagick::RESOURCETYPE_DISK   => self::DISK_LIMIT_BYTES,
-				\Imagick::RESOURCETYPE_TIME   => self::TIME_LIMIT_SECONDS,
 				\Imagick::RESOURCETYPE_THREAD => self::THREAD_LIMIT,
 			),
 			$source
 		);
+		$limits = is_array( $limits ) ? $limits : array();
 
-		foreach ( is_array( $limits ) ? $limits : array() as $type => $requested_limit ) {
+		// Never set a time limit: ImageMagick 6 counts it from the first use in the PHP process, and once it
+		// expires the WebP encoder reports success with missing pixels. See https://core.trac.wordpress.org/ticket/58202.
+		unset( $limits[ \Imagick::RESOURCETYPE_TIME ] );
+
+		foreach ( $limits as $type => $requested_limit ) {
 			$type            = (int) $type;
 			$requested_limit = max( 1, (int) $requested_limit );
 			$current_limit   = \Imagick::getResourceLimit( $type );
 			$enforced_limit  = $current_limit > 0 ? min( $current_limit, $requested_limit ) : $requested_limit;
 
 			$previous_limits[ $type ] = $current_limit;
-			if ( ! \Imagick::setResourceLimit( $type, $enforced_limit ) ) {
+			if ( ! \Imagick::setResourceLimit( $type, self::restorableLimit( $enforced_limit ) ) ) {
 				throw new RuntimeException(
 					esc_html__( 'Image skipped: Imagick could not enforce its safety limits.', 'pdev-image-optimizer' )
 				);
@@ -199,8 +221,8 @@ final class ImagickDriver implements DriverInterface {
 		}
 	}
 
-	/** ImageMagick 6 reports "no limit" as a float above PHP_INT_MAX, which (int) turns into 0: an instantly expired time limit that kills the process. */
+	/** ImageMagick reports "no limit" as a float at or above PHP_INT_MAX, which (int) turns into 0 or a negative number. */
 	private static function restorableLimit( int|float $limit ): int {
-		return $limit > PHP_INT_MAX ? PHP_INT_MAX : (int) $limit;
+		return $limit >= self::NO_LIMIT ? self::NO_LIMIT : (int) $limit;
 	}
 }

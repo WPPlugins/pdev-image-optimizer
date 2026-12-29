@@ -119,7 +119,7 @@ final class BulkRoute {
 		if ( false === $lock ) {
 			return new WP_Error(
 				'pdev_image_optimizer_job_busy',
-				__( 'Another optimization request is already running. PDEV will retry automatically.', 'pdev-image-optimizer' ),
+				__( 'Another optimization request is already running. PIO will retry automatically.', 'pdev-image-optimizer' ),
 				array( 'status' => 409 )
 			);
 		}
@@ -164,6 +164,7 @@ final class BulkRoute {
 			delete_post_meta_by_key( Settings::ATTACHMENT_SIGNATURE_META );
 			delete_option( Settings::THEME_MANIFEST_OPTION );
 			update_option( Settings::REOPTIMIZE_OPTION, true, false );
+			Settings::startRepair();
 			$state = null;
 		}
 
@@ -211,7 +212,7 @@ final class BulkRoute {
 			if ( $this->attachmentCrashedBefore( $state, $attachment_id, $max_attempts ) ) {
 				$file    = get_attached_file( $attachment_id );
 				$name    = $file ? wp_basename( $file ) : get_the_title( $attachment_id );
-				$message = __( 'PDEV skipped this image because converting it stopped the optimization process before it finished. The image is most likely too large to encode within this server’s memory or time limit. Try “Retry failed images”, lower the pixel ceiling with the pdev_image_optimizer_max_pixels filter, or set the output format to WebP.', 'pdev-image-optimizer' );
+				$message = __( 'PIO skipped this image because converting it stopped the optimization process before it finished. The image is most likely too large to encode within this server’s memory or time limit. Try “Retry failed images”, lower the pixel ceiling with the pdev_image_optimizer_max_pixels filter, or set the output format to WebP.', 'pdev-image-optimizer' );
 
 				++$result['attachments'];
 				++$result['failed_attachments'];
@@ -340,6 +341,9 @@ final class BulkRoute {
 			} else {
 				delete_option( Settings::REOPTIMIZE_OPTION );
 			}
+			if ( ! $this->failures->hasConvertible() ) {
+				Settings::completeRepair();
+			}
 			$this->storage->finishRun();
 			$final_status = $this->completedStatus( $state, $theme, $result['failures'], $library_changed );
 			$this->theme_images->finishJob();
@@ -443,6 +447,12 @@ final class BulkRoute {
 
 		$this->failures->update( $result['items'] );
 		$result['failures'] = $this->failures->summary();
+		if ( null === $this->job->current() && ! $this->failures->hasConvertible() ) {
+			$snapshot = $this->librarySnapshot();
+			if ( $this->countOptimized( $snapshot['max_id'] ) + $result['failures']['count'] >= $snapshot['total'] ) {
+				Settings::completeRepair();
+			}
+		}
 
 		return new WP_REST_Response( $result );
 	}

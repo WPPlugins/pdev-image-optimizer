@@ -83,6 +83,7 @@ final class Command {
 			'converted'    => 0,
 			'skipped'      => 0,
 			'failed'       => 0,
+			'missing'      => 0,
 			'theme_done'   => 0,
 			'theme_failed' => 0,
 			'changed'      => 0,
@@ -99,7 +100,11 @@ final class Command {
 					$this->optimizeTheme( $converter, $job, $token, $force, $totals, $errors );
 				}
 
-				$this->finishOptimize( $converter, $attachments_only, $theme_only, $errors, $totals['changed'] > 0 );
+				if ( $force && ! $attachments_only && ! $theme_only ) {
+					Settings::startRepair();
+				}
+
+				$this->finishOptimize( $converter, $attachments_only, $theme_only, count( $errors ) - $totals['missing'], $totals['missing'], $totals['changed'] > 0 );
 			} finally {
 				$job->releaseLock( $token );
 			}
@@ -593,6 +598,7 @@ final class Command {
 				$totals['changed']   += (int) $result['converted'] + (int) $result['skipped'];
 				if ( array() !== $result['errors'] ) {
 					++$totals['failed'];
+					$totals['missing'] += 0 === $result['files'] ? 1 : 0;
 					foreach ( $result['errors'] as $message ) {
 						$errors[] = '#' . $id . ': ' . $message;
 					}
@@ -652,14 +658,14 @@ final class Command {
 		$theme->finishJob();
 	}
 
-	/** @param string[] $errors */
-	private function finishOptimize( Converter $converter, bool $attachments_only, bool $theme_only, array $errors, bool $changed ): void {
+	private function finishOptimize( Converter $converter, bool $attachments_only, bool $theme_only, int $failures, int $missing, bool $changed ): void {
 		$full = ! $attachments_only && ! $theme_only;
-		if ( $full && array() === $errors ) {
-			$pending       = max( 0, $this->attachmentTotal() - $this->optimizedAttachmentTotal() );
+		if ( $full && 0 === $failures ) {
+			$pending       = max( 0, $this->attachmentTotal() - $this->optimizedAttachmentTotal() - $missing );
 			$theme_pending = Settings::get()['optimize_theme_images'] ? (int) ( new ThemeImages( $converter ) )->status()['pending'] : 0;
 			if ( 0 === $pending && 0 === $theme_pending ) {
 				delete_option( Settings::REOPTIMIZE_OPTION );
+				Settings::completeRepair();
 			}
 		}
 

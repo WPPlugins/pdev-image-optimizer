@@ -22,8 +22,11 @@ final class Settings {
 	public const SIDECAR_NAMING_VERSION       = 'pio-v1';
 	public const SIDECAR_INDEX_DROPPED_OPTION = 'pdev_image_optimizer_sidecar_index_dropped';
 	public const CLEANUP_JOB_OPTION           = 'pdev_image_optimizer_cleanup_job';
+	public const CLEANUP_PROGRESS_OPTION      = 'pdev_image_optimizer_cleanup_progress';
 	public const RULES_VERSION_OPTION         = 'pdev_image_optimizer_rules_version';
 	public const RULES_VERSION                = '3';
+	public const REPAIR_NOTICE_DONE_OPTION    = 'pdev_image_optimizer_repair_notice_done';
+	public const REPAIR_RUNNING               = 'running'; // Option value until every image is converted again; then 1.
 
 	public const OPTIMIZATION_SPEEDS = array( 'conservative', 'balanced', 'fast' );
 
@@ -73,6 +76,18 @@ final class Settings {
 			'delete_generated_on_uninstall' => ! empty( $input['delete_generated_on_uninstall'] ),
 			'optimization_speed'            => $speed,
 		);
+	}
+
+	public static function startRepair(): void {
+		if ( ! get_option( self::REPAIR_NOTICE_DONE_OPTION, false ) ) {
+			update_option( self::REPAIR_NOTICE_DONE_OPTION, self::REPAIR_RUNNING, false );
+		}
+	}
+
+	public static function completeRepair(): void {
+		if ( self::REPAIR_RUNNING === get_option( self::REPAIR_NOTICE_DONE_OPTION, false ) ) {
+			update_option( self::REPAIR_NOTICE_DONE_OPTION, 1, false );
+		}
 	}
 
 	/**

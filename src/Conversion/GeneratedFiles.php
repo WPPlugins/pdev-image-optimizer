@@ -2,11 +2,7 @@
 
 namespace PDEV\ImageOptimizer\Conversion;
 
-use FilesystemIterator;
 use PDEV\ImageOptimizer\Filesystem;
-use RecursiveCallbackFilterIterator;
-use RecursiveDirectoryIterator;
-use RecursiveIteratorIterator;
 
 /**
  * Locates the optimized files this plugin generates.
@@ -145,34 +141,16 @@ final class GeneratedFiles {
 		return $result;
 	}
 
-	/**
-	 * Every generated optimized file under the managed roots.
-	 *
-	 * @return \Generator<string>
-	 */
-	public function iterate(): \Generator {
-		$paths = new SidecarPath();
-
+	/** Whether any generated file exists. Stops at the first match or after about a second. */
+	public function exist(): bool {
+		$stack = array();
 		foreach ( $this->roots() as $root ) {
-			$source   = new RecursiveDirectoryIterator( $root, FilesystemIterator::SKIP_DOTS );
-			$filter   = new RecursiveCallbackFilterIterator(
-				$source,
-				static function ( \SplFileInfo $item ): bool {
-					return ! $item->isDir() || ! in_array( $item->getFilename(), self::EXCLUDED_DIRS, true );
-				}
+			$stack[] = array(
+				'path'   => $root,
+				'offset' => 0,
 			);
-			$iterator = new RecursiveIteratorIterator( $filter );
-
-			foreach ( $iterator as $item ) {
-				if ( ! $item instanceof \SplFileInfo || ! $item->isFile() ) {
-					continue;
-				}
-
-				$path = wp_normalize_path( $item->getPathname() );
-				if ( $paths->isGeneratedName( $path ) ) {
-					yield $path;
-				}
-			}
 		}
+
+		return array() !== $this->scanBatch( $stack, PHP_INT_MAX, 1 )['paths'];
 	}
 }

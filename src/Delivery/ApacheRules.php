@@ -132,7 +132,7 @@ final class ApacheRules {
 	 * Whether the site root .htaccess has rewrite rules for this directory or a
 	 * parent of it (e.g. a media protection plugin guarding wp-content/uploads).
 	 * A RewriteEngine in the directory's own .htaccess would stop Apache from
-	 * applying those rules there, so PDEV must not write one.
+	 * applying those rules there, so PIO must not write one.
 	 */
 	public function rootRulesCover( string $directory ): bool {
 		$path = $this->relativePath( $directory );
@@ -250,7 +250,7 @@ final class ApacheRules {
 		);
 	}
 
-	/** @return string[] Folders whose images PDEV serves: uploads, plus the active theme when enabled. */
+	/** @return string[] Folders whose images PIO serves: uploads, plus the active theme when enabled. */
 	private function directories(): array {
 		$upload      = wp_upload_dir();
 		$directories = empty( $upload['basedir'] ) ? array() : array( wp_normalize_path( (string) $upload['basedir'] ) );

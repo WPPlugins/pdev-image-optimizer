@@ -210,6 +210,6 @@ final class CloudflareConfig {
 		$message = (string) preg_replace( '/\b[a-f0-9]{32}\b/i', '[zone]', $message );
 		$message = sanitize_text_field( $message );
 
-		return strlen( $message ) > 500 ? substr( $message, 0, 497 ) . '...' : $message;
+		return mb_strlen( $message ) > 500 ? mb_substr( $message, 0, 497 ) . '...' : $message;
 	}
 }

@@ -38,7 +38,13 @@ final class CleanupJob {
 	public function current(): ?array {
 		$state = get_option( Settings::CLEANUP_JOB_OPTION, null );
 
-		return is_array( $state ) && ! empty( $state['run_id'] ) ? $state : null;
+		if ( ! is_array( $state ) || empty( $state['run_id'] ) ) {
+			return null;
+		}
+
+		$progress = get_option( Settings::CLEANUP_PROGRESS_OPTION, null );
+
+		return is_array( $progress ) && ( $progress['run_id'] ?? '' ) === $state['run_id'] ? array_merge( $state, $progress ) : $state;
 	}
 
 	/** @return array<string,mixed> */
@@ -56,7 +62,18 @@ final class CleanupJob {
 		update_option( Settings::CLEANUP_JOB_OPTION, $state, false );
 	}
 
+	/**
+	 * Save a deletion checkpoint without rewriting the candidate list, which can hold 20,000 paths.
+	 *
+	 * @param array<string,mixed> $state
+	 */
+	public function saveProgress( array $state ): void {
+		unset( $state['candidate_paths'] );
+		update_option( Settings::CLEANUP_PROGRESS_OPTION, $state, false );
+	}
+
 	public function clear(): void {
 		delete_option( Settings::CLEANUP_JOB_OPTION );
+		delete_option( Settings::CLEANUP_PROGRESS_OPTION );
 	}
 }

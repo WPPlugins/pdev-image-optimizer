@@ -5,6 +5,7 @@ namespace PDEV\ImageOptimizer\Diagnostics;
 use PDEV\ImageOptimizer\Cloudflare\CloudflareConfig;
 use PDEV\ImageOptimizer\Conflicts\ImageConflictDetector;
 use PDEV\ImageOptimizer\Conversion\Converter;
+use PDEV\ImageOptimizer\Conversion\ImagickDriver;
 use PDEV\ImageOptimizer\Conversion\ThemeImages;
 use PDEV\ImageOptimizer\Delivery\ApacheRules;
 use PDEV\ImageOptimizer\Delivery\DeliveryTest;
@@ -117,7 +118,7 @@ final class DiagnosticReport {
 					'max_dimension'    => '16384 px',
 					'max_pixels'       => '25 MP',
 					'gd_memory_budget' => '256 MB',
-					'imagick_memory'   => '128 MB',
+					'imagick_memory'   => '256 MB',
 					'imagick_threads'  => 1,
 				),
 			),
@@ -271,6 +272,7 @@ final class DiagnosticReport {
 			'threads'      => \Imagick::getResourceLimit( \Imagick::RESOURCETYPE_THREAD ),
 		);
 
+		$data['policy_time_limit']    = ImagickDriver::hasPolicyTimeLimit();
 		$data['risky_coders_allowed'] = $this->riskyCodersAllowed();
 
 		return $data;
@@ -281,11 +283,15 @@ final class DiagnosticReport {
 	 * queryFormats() ignores the policy, so each coder is probed with a harmless
 	 * blob: only a policy denial (code 499) counts as blocked.
 	 *
+	 * MSL is probed with a missing file instead, because ImageMagick 6 crashes the
+	 * PHP process after reading any MSL content. The policy is checked before the
+	 * file is opened; PS, EPS and PDF open the file first, so they need a blob.
+	 *
 	 * @return string[]
 	 */
 	private function riskyCodersAllowed(): array {
 		$probes  = array(
-			'MSL' => '<?xml version="1.0" encoding="UTF-8"?><image/>',
+			'MSL' => null,
 			'PS'  => "%!PS\nshowpage\n",
 			'EPS' => "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 1 1\nshowpage\n",
 			'PDF' => "%PDF-1.0\n",
@@ -299,8 +305,12 @@ final class DiagnosticReport {
 
 			$image = new \Imagick();
 			try {
-				$image->setFormat( $coder );
-				$image->pingImageBlob( $blob );
+				if ( null === $blob ) {
+					$image->pingImage( $coder . ':' . __DIR__ . '/missing-file' );
+				} else {
+					$image->setFormat( $coder );
+					$image->pingImageBlob( $blob );
+				}
 				$allowed[] = $coder;
 			} catch ( \ImagickException $exception ) {
 				if ( 499 !== $exception->getCode() ) {

@@ -578,12 +578,26 @@
 			appendLog(window.pdevImageOptimizerAdmin.i18n.retrying, 'scan');
 
 			try {
+				let busyRetries = 0;
 				for (let index = 0; index < queue.length; index += 2) {
-					const result = await request(
-						'POST',
-						{ items: queue.slice(index, index + 2) },
-						window.pdevImageOptimizerAdmin.retryEndpoint
-					);
+					let result;
+					try {
+						result = await request(
+							'POST',
+							{ items: queue.slice(index, index + 2) },
+							window.pdevImageOptimizerAdmin.retryEndpoint
+						);
+					} catch (error) {
+						if (error.status !== 409 || busyRetries >= 15) {
+							throw error;
+						}
+						busyRetries += 1;
+						index -= 2;
+						appendLog(`Another image operation is still running (HTTP 409). Waiting 8 s (attempt ${busyRetries} of 15).`, 'scan');
+						await wait(8000);
+						continue;
+					}
+					busyRetries = 0;
 					logItems(result.items);
 					logResultErrors(result);
 					renderFailures(result.failures);

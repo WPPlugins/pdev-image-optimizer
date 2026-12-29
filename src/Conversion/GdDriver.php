@@ -41,10 +41,6 @@ final class GdDriver implements DriverInterface {
 		$image        = imagecreatetruecolor( 1, 1 );
 		$buffer_level = ob_get_level();
 		if ( false === $image || ! ob_start() ) {
-			if ( false !== $image ) {
-				imagedestroy( $image );
-			}
-
 			return false;
 		}
 
@@ -70,7 +66,6 @@ final class GdDriver implements DriverInterface {
 			while ( $buffer_level < ob_get_level() ) {
 				ob_end_clean();
 			}
-			imagedestroy( $image );
 		}
 	}
 
@@ -101,13 +96,9 @@ final class GdDriver implements DriverInterface {
 		imagealphablending( $image, false );
 		imagesavealpha( $image, true );
 
-		try {
-			$saved = 'webp' === $format
-				? imagewebp( $image, $destination, $quality )
-				: imageavif( $image, $destination, $quality, self::avifSpeed() );
-		} finally {
-			imagedestroy( $image );
-		}
+		$saved = 'webp' === $format
+			? imagewebp( $image, $destination, $quality )
+			: imageavif( $image, $destination, $quality, self::avifSpeed() );
 
 		if ( ! $saved ) {
 			throw new RuntimeException( esc_html__( 'GD could not save the converted image.', 'pdev-image-optimizer' ) );
@@ -148,14 +139,14 @@ final class GdDriver implements DriverInterface {
 				break;
 			case 5:
 				imageflip( $image, IMG_FLIP_HORIZONTAL );
-				$image = imagerotate( $image, -90, 0 );
+				$image = imagerotate( $image, 90, 0 );
 				break;
 			case 6:
 				$image = imagerotate( $image, -90, 0 );
 				break;
 			case 7:
 				imageflip( $image, IMG_FLIP_HORIZONTAL );
-				$image = imagerotate( $image, 90, 0 );
+				$image = imagerotate( $image, -90, 0 );
 				break;
 			case 8:
 				$image = imagerotate( $image, 90, 0 );

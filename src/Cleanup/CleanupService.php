@@ -186,7 +186,7 @@ final class CleanupService {
 		if ( $state['done'] ) {
 			$state['phase'] = 'deleted';
 		}
-		$this->job->save( $state );
+		$this->job->saveProgress( $state );
 
 		return $this->publicState( $state );
 	}
